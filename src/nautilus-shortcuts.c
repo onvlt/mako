@@ -110,6 +110,7 @@ static const Command commands[] =
     { SECTION_VIEW, N_("Tree View"), "win.view-mode(uint32 2)", NULL, "<alt>2" },
     { SECTION_VIEW, N_("Columns View"), "win.view-mode(uint32 3)", NULL, "<alt>3" },
     { SECTION_VIEW, N_("Grid View"), "win.view-mode(uint32 4)", "<ctrl>2", "<alt>4" },
+    { SECTION_VIEW, N_("Graph View (Experimental)"), "win.view-mode(uint32 5)", NULL, "<alt>5" },
     { SECTION_VIEW, N_("Flat View"), "win.flat-view", NULL, "<alt>r" },
     { SECTION_VIEW, N_("Show Bottom Bar"), "win.bottom-bar", NULL, "<alt><shift>q" },
     { SECTION_VIEW, N_("Show Shortcut Hints"), "win.shortcut-hints", NULL, NULL },

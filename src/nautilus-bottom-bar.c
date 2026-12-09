@@ -40,6 +40,7 @@ struct _NautilusBottomBar
     GtkWidget *filter_entry;
     GtkWidget *search_box;
     GtkWidget *flat_button;
+    GtkWidget *graph_box;       /* the Graph view's options, shown with it */
 
     GtkCustomFilter *filter;
     GStrv words;                /* casefolded, of the filter text */
@@ -221,6 +222,7 @@ nautilus_bottom_bar_handle_event (NautilusBottomBar     *self,
 static const char *const mode_icons[] =
 {
     "view-list-symbolic", "view-list-bullet-symbolic", "view-columns-symbolic", "view-grid-symbolic",
+    "mako-view-graph-symbolic",
 };
 
 /* The views button shows the tab's view. */
@@ -230,6 +232,10 @@ sync_mode (NautilusBottomBar *self)
     guint mode = self->columns != NULL ? nautilus_columns_get_mode (self->columns) : NAUTILUS_COLUMNS_MODE_LIST;
 
     gtk_menu_button_set_icon_name (GTK_MENU_BUTTON (self->views_button), mode_icons[mode - 1]);
+    /* Sorting and the flat view don't apply to the graph; its options do. */
+    gtk_widget_set_visible (self->graph_box, mode == NAUTILUS_COLUMNS_MODE_GRAPH);
+    gtk_widget_set_visible (self->sort_button, mode != NAUTILUS_COLUMNS_MODE_GRAPH);
+    gtk_widget_set_visible (self->flat_button, mode != NAUTILUS_COLUMNS_MODE_GRAPH);
 }
 
 static void append_item (GMenu *menu, const char *label, const char *action);
@@ -398,6 +404,7 @@ build_views_popover (void)
     append_item (views, _("_Tree"), "win.view-mode(uint32 2)");
     append_item (views, _("_Columns"), "win.view-mode(uint32 3)");
     append_item (views, _("_Grid"), "win.view-mode(uint32 4)");
+    append_item (views, _("G_raph (Experimental)"), "win.view-mode(uint32 5)");
     g_menu_append_section (menu, NULL, G_MENU_MODEL (views));
 
     item = g_menu_item_new (NULL, NULL);
@@ -521,6 +528,30 @@ nautilus_bottom_bar_init (NautilusBottomBar *self)
     g_signal_connect (self->flat_button, "toggled", G_CALLBACK (on_flat_toggled), self);
     gtk_box_append (GTK_BOX (self->box), self->flat_button);
 
+    self->graph_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_visible (self->graph_box, FALSE);
+    {
+        static const struct
+        {
+            const char *icon, *tooltip, *action;
+        } options[] =
+        {
+            { "view-app-grid-symbolic", N_("Bento Blocks: Many Folders in Rows"), "bar.graph-bento" },
+            { "zoom-out-symbolic", N_("Compact: Folders Closer Together"), "bar.graph-compact" },
+            { "mark-location-symbolic", N_("Highlight the Path to the Selected Folder"), "bar.graph-path" },
+            { "sidebar-show-right-symbolic", N_("Files Column: Contents of the Selected Folder"), "bar.graph-panel" },
+        };
+
+        for (guint i = 0; i < G_N_ELEMENTS (options); i++)
+        {
+            GtkWidget *button = icon_toggle (options[i].icon, _(options[i].tooltip));
+
+            gtk_actionable_set_action_name (GTK_ACTIONABLE (button), options[i].action);
+            gtk_box_append (GTK_BOX (self->graph_box), button);
+        }
+    }
+    gtk_box_append (GTK_BOX (self->box), self->graph_box);
+
     self->views_button = build_views_button ();
     gtk_box_append (GTK_BOX (self->box), self->views_button);
 
@@ -531,6 +562,13 @@ nautilus_bottom_bar_init (NautilusBottomBar *self)
         g_autoptr (GAction) density = g_settings_create_action (nautilus_flier_settings (), "density");
 
         g_action_map_add_action (G_ACTION_MAP (actions), density);
+        for (guint i = 0; i < 4; i++)
+        {
+            static const char *const option_keys[] = { "graph-bento", "graph-compact", "graph-path", "graph-panel" };
+            g_autoptr (GAction) option = g_settings_create_action (nautilus_flier_settings (), option_keys[i]);
+
+            g_action_map_add_action (G_ACTION_MAP (actions), option);
+        }
         gtk_widget_insert_action_group (GTK_WIDGET (self), "bar", G_ACTION_GROUP (actions));
     }
 

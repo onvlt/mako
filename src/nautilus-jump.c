@@ -80,6 +80,7 @@ static const Setting settings[] =
     { N_("Panel Buttons"), N_("View"), "sidebar inspector header toggle", SCHEMA_FLIER, "panel-buttons", NULL },
     { N_("Columns View"), N_("View"), "miller", SCHEMA_FLIER, "columns-view", NULL },
     { N_("Tree View for New Tabs"), N_("View"), "expand list", SCHEMA_FLIER, "tree-view", NULL },
+    { N_("Graph View for New Tabs"), N_("View"), "map subfolders experimental", SCHEMA_FLIER, "graph-view", NULL },
     { N_("Ratings"), N_("Rate and Tag"), "stars", SCHEMA_FLIER, "ratings", NULL },
     { N_("Tags"), N_("Rate and Tag"), "labels", SCHEMA_FLIER, "tags", NULL },
     { N_("Ratings and Tags on Grid Items"), N_("Rate and Tag"), "stars tiles", SCHEMA_FLIER, "marks-on-tiles", NULL },

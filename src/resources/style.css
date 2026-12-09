@@ -1139,3 +1139,79 @@ button.preferences-tab:checked { background-color: var(--accent-bg-color); color
   .theme-preview.theme-uniform { --mako-sidebar: #ffffff; }
   .theme-preview.theme-classic { --mako-sidebar: #ebebed; }
 }
+
+/* Graph view (experimental) */
+nautilus-graph { background-color: var(--view-bg-color); }
+nautilus-graph:focus-visible { outline: none; }
+nautilus-graph .graph-node {
+  border-radius: 10px;
+  padding: 6px 10px 6px 8px;
+  background-color: color-mix(in srgb, var(--view-fg-color) 5%, var(--view-bg-color));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 10%), inset 0 0 0 1px color-mix(in srgb, var(--view-fg-color) 10%, transparent);
+}
+nautilus-graph .graph-node.root {
+  padding: 10px 16px 10px 12px;
+  border-radius: 14px;
+  font-size: 1.15em;
+  font-weight: 700;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 12%, var(--view-bg-color));
+  box-shadow: 0 2px 6px rgb(0 0 0 / 18%), inset 0 0 0 1px color-mix(in srgb, var(--accent-color) 30%, transparent);
+}
+nautilus-graph .graph-node.level1 { font-weight: 600; }
+nautilus-graph .graph-node.deep {
+  padding: 4px 9px 4px 7px;
+  border-radius: 8px;
+  font-size: 0.95em;
+}
+nautilus-graph .graph-node:hover {
+  background-color: color-mix(in srgb, var(--view-fg-color) 10%, var(--view-bg-color));
+}
+nautilus-graph .graph-node.selected {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 18%, var(--view-bg-color));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 18%), inset 0 0 0 2px var(--accent-color);
+}
+nautilus-graph .graph-card {
+  padding: 10px 12px 12px 10px;
+  border-radius: 14px;
+  background-color: var(--card-bg-color, color-mix(in srgb, var(--view-fg-color) 4%, var(--view-bg-color)));
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%), inset 0 0 0 1px color-mix(in srgb, var(--view-fg-color) 12%, transparent);
+}
+nautilus-graph .graph-tile { padding: 4px 2px; border-radius: 8px; }
+nautilus-graph .graph-tile:hover { background-color: color-mix(in srgb, var(--view-fg-color) 8%, transparent); }
+nautilus-graph .graph-tile.selected {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 22%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent-color);
+}
+nautilus-graph .graph-card-close { min-width: 24px; min-height: 24px; padding: 0; margin-left: 4px; }
+nautilus-graph .graph-mark { color: var(--accent-color); }
+nautilus-graph .graph-more {
+  font-size: 0.8em;
+  font-weight: normal;
+  padding: 1px 6px;
+  border-radius: 99px;
+  color: color-mix(in srgb, var(--view-fg-color) 70%, transparent);
+  background-color: color-mix(in srgb, var(--view-fg-color) 9%, transparent);
+}
+nautilus-graph .graph-toolbar {
+  padding: 3px;
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--view-fg-color) 5%, var(--view-bg-color));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 15%);
+}
+nautilus-graph .graph-depth {
+  margin: 0 4px;
+  border-radius: 9px;
+  background-color: color-mix(in srgb, var(--view-fg-color) 5%, transparent);
+}
+nautilus-graph .graph-depth label.numeric { min-width: 1.2em; }
+nautilus-graph .graph-badge {
+  font-size: 7.5pt;
+  padding: 1px 6px;
+  border-radius: 99px;
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 15%, transparent);
+}
+popover .graph-preview { padding: 4px; min-width: 460px; }
+popover .graph-preview flowboxchild { padding: 6px 2px; border-radius: 10px; }
+popover .graph-preview flowboxchild:hover { background-color: color-mix(in srgb, currentColor 8%, transparent); }
+popover .graph-preview flowboxchild label { font-size: 0.85em; }

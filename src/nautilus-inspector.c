@@ -18,6 +18,7 @@
 #include <glib/gi18n.h>
 
 #include "nautilus-file.h"
+#include "nautilus-graph.h"
 #include "nautilus-image.h"
 #include "nautilus-labels.h"
 #include "nautilus-labels-ui.h"
@@ -460,17 +461,23 @@ static gboolean
 update (gpointer user_data)
 {
     NautilusInspector *self = user_data;
-    GList *selection = self->slot != NULL ? nautilus_window_slot_get_selection (self->slot) : NULL;
+    gboolean graph = self->slot != NULL && nautilus_graph_is_shown (self->slot);
+    GList *selection = self->slot != NULL && !graph ? nautilus_window_slot_get_selection (self->slot) : NULL;
     g_autolist (NautilusFile) files = NULL;
     gboolean is_folder = FALSE;
 
     self->update_id = 0;
 
-    if (selection != NULL)
+    if (graph)
+    {
+        /* The Graph view's own selection. */
+        files = nautilus_graph_get_selection (self->slot);
+    }
+    if (files == NULL && selection != NULL)
     {
         files = nautilus_file_list_copy (selection);
     }
-    else if (self->slot != NULL && nautilus_window_slot_get_location (self->slot) != NULL)
+    else if (files == NULL && self->slot != NULL && nautilus_window_slot_get_location (self->slot) != NULL)
     {
         files = g_list_prepend (NULL, nautilus_file_get (nautilus_window_slot_get_location (self->slot)));
         is_folder = TRUE;

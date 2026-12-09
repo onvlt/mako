@@ -1786,6 +1786,47 @@ split_active_tile (NautilusWindow   *window,
     nautilus_window_open_location_full (window, target, NAUTILUS_OPEN_FLAG_NEW_TAB, NULL);
 }
 
+/* A new tab in a new tile right of @beside's (or @below it), showing
+ * @location; @beside's tile stays the active one. */
+NautilusWindowSlot *
+nautilus_window_open_beside (NautilusWindow     *window,
+                             NautilusWindowSlot *beside,
+                             GFile              *location,
+                             gboolean            below)
+{
+    NautilusTile *current = nautilus_tile_for_widget (GTK_WIDGET (beside));
+    NautilusTile *tile;
+    NautilusWindowSlot *slot;
+
+    if (current == NULL)
+    {
+        return NULL;
+    }
+    tile = create_tile (window);
+    nautilus_tile_layout_split (window->tile_layout, current, tile,
+                                below ? NAUTILUS_TILE_DROP_BOTTOM : NAUTILUS_TILE_DROP_RIGHT);
+    set_active_tile (window, tile);
+    slot = nautilus_window_create_and_init_slot (window);
+    /* Follows the tab beside it: files, never a graph of its own (which
+     * would open a tab beside it in turn). */
+    g_object_set_data (G_OBJECT (slot), "mako-graph-follower", GINT_TO_POINTER (1));
+    nautilus_window_slot_open_location_full (slot, location, NULL);
+    set_active_tile (window, current);
+    /* Adding the tab may have made it the active one. */
+    if (window->active_slot != beside)
+    {
+        set_active_slot (window, beside);
+    }
+    return slot;
+}
+
+void
+nautilus_window_close_slot (NautilusWindow     *window,
+                            NautilusWindowSlot *slot)
+{
+    window_slot_close (window, slot);
+}
+
 static void
 action_split_right (GSimpleAction *action,
                     GVariant      *state,
@@ -2654,8 +2695,8 @@ nautilus_window_initialize_actions (NautilusWindow *window)
     nautilus_application_set_accelerator (app, "win.focus-next-tile", "F6");
     nautilus_application_set_accelerator (app, "win.focus-previous-tile", "<shift>F6");
 
-    /* Alt+N for tabs 5 to 9; Alt+1 to 4 switch views. */
-    for (i = 4; i < 9; ++i)
+    /* Alt+N for tabs 6 to 9; Alt+1 to 5 switch views. */
+    for (i = 5; i < 9; ++i)
     {
         g_snprintf (detailed_action, sizeof (detailed_action), "win.go-to-tab(%i)", i);
         g_snprintf (accel, sizeof (accel), "<alt>%i", i + 1);
@@ -3603,7 +3644,7 @@ action_view_mode (GSimpleAction *action,
     {
         nautilus_columns_set_mode (NAUTILUS_COLUMNS (window->mode_columns),
                                    CLAMP (g_variant_get_uint32 (value),
-                                          NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_GRID));
+                                          NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_GRAPH));
     }
 }
 

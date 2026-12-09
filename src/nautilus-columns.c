@@ -32,6 +32,7 @@
 
 #include "nautilus-file.h"
 #include "nautilus-files-view.h"
+#include "nautilus-graph.h"
 #include "nautilus-enums.h"
 #include "nautilus-icon-info.h"
 #include "nautilus-image.h"
@@ -84,6 +85,7 @@ struct _NautilusColumns
     /* Columns mode, per tab. New tabs start the way the last one was set. */
     gboolean enabled;
     gboolean tree;
+    gboolean graph;
     guint mode;
     gboolean flat;
     double wheel_amount;
@@ -986,6 +988,17 @@ compute_mode (NautilusColumns *self)
         return NAUTILUS_COLUMNS_MODE_GRID;
     }
 
+    if (self->graph && self->slot != NULL &&
+        g_object_get_data (G_OBJECT (self->slot), "mako-graph-follower") != NULL)
+    {
+        /* The tab beside a graph shows files. */
+        self->graph = FALSE;
+    }
+    if (self->graph)
+    {
+        return NAUTILUS_COLUMNS_MODE_GRAPH;
+    }
+
     if (self->enabled)
     {
         return NAUTILUS_COLUMNS_MODE_COLUMNS;
@@ -1017,6 +1030,7 @@ on_view_changed (NautilusColumns *self)
     {
         self->enabled = FALSE;
         self->tree = FALSE;
+        self->graph = FALSE;
     }
 
     mode = compute_mode (self);
@@ -1024,6 +1038,10 @@ on_view_changed (NautilusColumns *self)
     {
         self->mode = mode;
         g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_MODE]);
+    }
+    if (self->slot != NULL && view != NULL)
+    {
+        nautilus_graph_set_active (self->slot, self->mode == NAUTILUS_COLUMNS_MODE_GRAPH);
     }
 
     schedule_update (self);
@@ -1042,7 +1060,7 @@ nautilus_columns_set_mode (NautilusColumns *self,
     NautilusFilesView *view = files_view (self);
     guint view_id = mode == NAUTILUS_COLUMNS_MODE_GRID ? NAUTILUS_VIEW_GRID_ID : NAUTILUS_VIEW_LIST_ID;
 
-    g_return_if_fail (mode >= NAUTILUS_COLUMNS_MODE_LIST && mode <= NAUTILUS_COLUMNS_MODE_GRID);
+    g_return_if_fail (mode >= NAUTILUS_COLUMNS_MODE_LIST && mode <= NAUTILUS_COLUMNS_MODE_GRAPH);
 
     if (view == NULL)
     {
@@ -1055,7 +1073,12 @@ nautilus_columns_set_mode (NautilusColumns *self,
 
     self->enabled = mode == NAUTILUS_COLUMNS_MODE_COLUMNS;
     self->tree = mode == NAUTILUS_COLUMNS_MODE_TREE;
+    self->graph = mode == NAUTILUS_COLUMNS_MODE_GRAPH;
     /* New tabs start this way. */
+    if (g_settings_get_boolean (flier, "graph-view") != self->graph)
+    {
+        g_settings_set_boolean (flier, "graph-view", self->graph);
+    }
     if (g_settings_get_boolean (flier, "columns-view") != self->enabled)
     {
         g_settings_set_boolean (flier, "columns-view", self->enabled);
@@ -1133,6 +1156,12 @@ nautilus_columns_set_flat (NautilusColumns *self,
     if (self->slot == NULL || flat == self->flat)
     {
         return;
+    }
+
+    if (flat && self->graph)
+    {
+        /* A flat list is a list. */
+        nautilus_columns_set_mode (self, NAUTILUS_COLUMNS_MODE_LIST);
     }
 
     if (!flat)
@@ -1218,6 +1247,10 @@ nautilus_columns_step (NautilusColumns *self,
         }
     }
 
+    if (mode == NAUTILUS_COLUMNS_MODE_GRAPH)
+    {
+        return;
+    }
     mode = CLAMP ((int) mode + (direction > 0 ? 1 : -1),
                   NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_GRID);
     if (mode != self->mode)
@@ -1900,7 +1933,8 @@ nautilus_columns_init (NautilusColumns *self)
 
     self->enabled = g_settings_get_boolean (nautilus_flier_settings (), "columns-view");
     self->tree = !self->enabled && g_settings_get_boolean (nautilus_flier_settings (), "tree-view");
-    self->mode = self->enabled ? NAUTILUS_COLUMNS_MODE_COLUMNS :
+    self->graph = !self->enabled && !self->tree && g_settings_get_boolean (nautilus_flier_settings (), "graph-view");
+    self->mode = self->graph ? NAUTILUS_COLUMNS_MODE_GRAPH : self->enabled ? NAUTILUS_COLUMNS_MODE_COLUMNS :
                  self->tree ? NAUTILUS_COLUMNS_MODE_TREE : NAUTILUS_COLUMNS_MODE_LIST;
 }
 
@@ -1971,7 +2005,7 @@ nautilus_columns_class_init (NautilusColumnsClass *klass)
     G_OBJECT_CLASS (klass)->get_property = nautilus_columns_get_property;
 
     properties[PROP_MODE] = g_param_spec_uint ("mode", NULL, NULL,
-                                               NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_GRID,
+                                               NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_GRAPH,
                                                NAUTILUS_COLUMNS_MODE_LIST,
                                                G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
     properties[PROP_FLAT] = g_param_spec_boolean ("flat", NULL, NULL, FALSE,

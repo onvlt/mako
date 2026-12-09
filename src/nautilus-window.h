@@ -68,6 +68,12 @@ void nautilus_window_open_location_full               (NautilusWindow     *windo
                                                        NautilusFileList   *selection);
 
 void             nautilus_window_new_tab              (NautilusWindow    *window);
+NautilusWindowSlot *nautilus_window_open_beside      (NautilusWindow     *window,
+                                                      NautilusWindowSlot *beside,
+                                                      GFile              *location,
+                                                      gboolean            below);
+void             nautilus_window_close_slot           (NautilusWindow     *window,
+                                                      NautilusWindowSlot *slot);
 
 gboolean
 nautilus_window_has_open_location (NautilusWindow *self,

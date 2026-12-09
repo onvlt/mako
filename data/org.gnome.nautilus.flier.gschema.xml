@@ -158,6 +158,42 @@
       <summary>Tree view for new tabs</summary>
       <description>Whether new tabs show the list with expandable folders. The last choice of View is remembered.</description>
     </key>
+    <key type="b" name="graph-view">
+      <default>false</default>
+      <summary>Graph view for new tabs</summary>
+      <description>Whether new tabs show the folder as a graph of its subfolders (experimental). The last choice of View is remembered.</description>
+    </key>
+    <key type="b" name="graph-bento">
+      <default>false</default>
+      <summary>Graph view: bento blocks</summary>
+      <description>Whether a folder's many plain subfolders are laid out in rows, left aligned, instead of in columns.</description>
+    </key>
+    <key type="i" name="graph-columns">
+      <range min="0" max="12"/>
+      <default>0</default>
+      <summary>Graph view: columns of a block</summary>
+      <description>How many columns a folder's many plain subfolders get (with bento blocks: about how many in a row); 0 picks by their number.</description>
+    </key>
+    <key type="b" name="graph-panel">
+      <default>true</default>
+      <summary>Graph view: files column</summary>
+      <description>Whether the Graph view shows the contents of the selected folder in a column on the right.</description>
+    </key>
+    <key type="b" name="graph-tab-below">
+      <default>false</default>
+      <summary>Graph view: files tab below</summary>
+      <description>Whether the tab that follows the Graph view opens below it instead of to its right. Moving the tab sets it.</description>
+    </key>
+    <key type="b" name="graph-path">
+      <default>true</default>
+      <summary>Graph view: highlight path</summary>
+      <description>Whether the lines leading to the selected folder are drawn in the accent color.</description>
+    </key>
+    <key type="b" name="graph-compact">
+      <default>false</default>
+      <summary>Graph view: compact</summary>
+      <description>Whether the Graph view puts folders closer together.</description>
+    </key>
     <key name="color-theme" enum="org.gnome.nautilus.flier.ColorTheme">
       <default>'mako'</default>
       <summary>Color theme</summary>

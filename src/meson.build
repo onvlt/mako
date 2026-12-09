@@ -259,6 +259,8 @@ libnautilus_sources = [
   'nautilus-quick-look.c',
   'nautilus-quick-look.h',
   'nautilus-marks-cell.h',
+  'nautilus-graph.c',
+  'nautilus-graph.h',
   'nautilus-jump.c',
   'nautilus-jump.h',
   'nautilus-shortcuts.c',
