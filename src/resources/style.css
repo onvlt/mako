@@ -490,6 +490,14 @@ nautilus-inspector.density-dense .inspector-tags-edit { min-height: 18px; }
 nautilus-inspector.density-dense .inspector-detail label { font-size: 7.5pt; }
 nautilus-inspector.density-dense preferencesgroup list.boxed-list > row { padding: 2px 2px; }
 nautilus-inspector .inspector-detail-key { color: color-mix(in srgb, var(--window-fg-color) 55%, transparent); }
+/* The comment: a quiet field that looks like text until focused. */
+nautilus-inspector .inspector-comment-box > label { font-size: 8.5pt; padding: 0 2px; }
+nautilus-inspector textview.inspector-comment,
+nautilus-inspector textview.inspector-comment > text { background: none; }
+nautilus-inspector textview.inspector-comment { font-size: 9.5pt; min-height: 44px; border-radius: 8px; background-color: alpha(currentColor, 0.05); color: color-mix(in srgb, var(--window-fg-color) 85%, transparent); }
+nautilus-inspector textview.inspector-comment:focus-within { background-color: alpha(currentColor, 0.08); outline: 2px solid alpha(var(--accent-color), 0.5); outline-offset: -2px; }
+nautilus-inspector.density-dense textview.inspector-comment { font-size: 8pt; min-height: 32px; }
+nautilus-inspector.density-comfortable textview.inspector-comment { font-size: 11pt; }
 
 /* Miller columns */
 nautilus-columns .miller-column-box { background-color: var(--view-bg-color); }

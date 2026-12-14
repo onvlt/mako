@@ -32,6 +32,7 @@ depends=(
   libheif
   libportal-gtk4
   libraw
+  libsoup3
   libxml2
   poppler-glib
   tinysparql
@@ -41,6 +42,9 @@ makedepends=(git meson blueprint-compiler appstream desktop-file-utils)
 # opened at run time, so nothing would pull them in otherwise.
 optdepends=(
   'localsearch: search file contents and the Ctrl+E folder jump'
+  'ffmpeg: Convert To for videos and sound'
+  'imagemagick: Convert To for pictures'
+  'libreoffice: Convert To PDF for documents'
 )
 provides=(mako-files)
 conflicts=(mako-files)

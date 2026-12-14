@@ -112,6 +112,51 @@
       <summary>Tags</summary>
       <description>Offer tags in menus, columns, the grid and Quick Look.</description>
     </key>
+    <key type="as" name="menu-order-selection">
+      <default>[]</default>
+      <summary>Files menu order</summary>
+      <description>Ids of the right-click menu items on files, in order; &quot;---&quot; is a separator. Empty: the default order.</description>
+    </key>
+    <key type="as" name="menu-order-background">
+      <default>[]</default>
+      <summary>Folder menu order</summary>
+      <description>Ids of the right-click menu items on empty space, in order; &quot;---&quot; is a separator. Empty: the default order.</description>
+    </key>
+    <key type="as" name="menu-hidden-selection">
+      <default>[]</default>
+      <summary>Hidden files menu items</summary>
+      <description>Ids of items left out of the right-click menu on files.</description>
+    </key>
+    <key type="as" name="menu-hidden-background">
+      <default>[]</default>
+      <summary>Hidden folder menu items</summary>
+      <description>Ids of items left out of the right-click menu on empty space.</description>
+    </key>
+    <key type="as" name="convert-order">
+      <default>[]</default>
+      <summary>Convert To order</summary>
+      <description>Ids of the Convert To formats, in order. Empty: the default order.</description>
+    </key>
+    <key type="as" name="convert-hidden">
+      <default>[]</default>
+      <summary>Hidden Convert To formats</summary>
+      <description>Ids of Convert To formats left out of the menu.</description>
+    </key>
+    <key type="b" name="experimental-graph">
+      <default>false</default>
+      <summary>Graph view (experimental)</summary>
+      <description>Offer the experimental Graph view (Alt+5). Off in public builds until it is ready.</description>
+    </key>
+    <key type="b" name="always-new-window">
+      <default>false</default>
+      <summary>New window on every launch</summary>
+      <description>Opening Mako (a shortcut such as Super+F, the dock with files, a folder from another app) always opens a new window instead of bringing forward one that shows the folder already.</description>
+    </key>
+    <key type="b" name="comments">
+      <default>true</default>
+      <summary>Comments</summary>
+      <description>Offer a comment field for files in the inspector and Quick Look (saved on the file as user.xdg.comment).</description>
+    </key>
     <key type="b" name="folder-colors">
       <default>true</default>
       <summary>Folder colors</summary>

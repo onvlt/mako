@@ -217,6 +217,16 @@
         <attribute name="action">view.compress</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
+      <submenu>
+        <attribute name="label" translatable="yes">Con_vert To</attribute>
+        <attribute name="nautilus-menu-item">convert-submenu</attribute>
+        <section id="convert-submenu-section"/>
+      </submenu>
+      <submenu>
+        <attribute name="label" translatable="yes">Resi_ze Image</attribute>
+        <attribute name="nautilus-menu-item">resize-submenu</attribute>
+        <section id="resize-submenu-section"/>
+      </submenu>
       <item>
         <attribute name="label" translatable="yes">Set as Background…</attribute>
         <attribute name="action">view.set-as-wallpaper</attribute>
@@ -225,6 +235,11 @@
       <item>
         <attribute name="label" translatable="yes" comments="Translators: This is the transitive verb meaning 'to send via email' (e.g. 'email this document to Angela).">Email…</attribute>
         <attribute name="action">view.send-email</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Send to _Device…</attribute>
+        <attribute name="action">view.send-to-device</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
       <item>

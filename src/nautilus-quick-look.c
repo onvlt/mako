@@ -12,6 +12,7 @@
  *   A, D / arrows     previous, next item
  *   K  J L  E F  M    play/pause, back/ahead 5 s, next/previous frame, mute
  *   N, T              names, ratings and tags on the canvas
+ *   C                 write a comment on the item (Enter saves, Esc leaves)
  *   Enter, Ctrl+O     open
  *   Tab               fullscreen
  *
@@ -84,6 +85,12 @@ struct _NautilusQuickLook
     GtkLabel *info_name;
     GtkLabel *info_details;
     GtkLabel *keys_hint;
+
+    GtkWidget *comment_row;
+    GtkTextView *comment;
+    NautilusFile *comment_file;
+    gboolean comment_dirty;
+    gboolean comment_loading;
 };
 
 G_DEFINE_TYPE (NautilusQuickLook, nautilus_quick_look, ADW_TYPE_BIN)
@@ -247,6 +254,104 @@ update_rating (NautilusQuickLook *self)
     }
 }
 
+/* ------------------------------------------------------------ Comment */
+
+static void
+save_comment (NautilusQuickLook *self)
+{
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer (self->comment);
+    GtkTextIter start, end;
+    g_autofree char *text = NULL;
+
+    if (!self->comment_dirty || self->comment_file == NULL)
+    {
+        return;
+    }
+    self->comment_dirty = FALSE;
+    gtk_text_buffer_get_bounds (buffer, &start, &end);
+    text = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+    nautilus_labels_set_comment (self->comment_file, text);
+}
+
+static gboolean
+can_comment (NautilusFile *file)
+{
+    g_autoptr (GFile) location = NULL;
+
+    if (file == NULL || !g_settings_get_boolean (nautilus_flier_settings (), "comments"))
+    {
+        return FALSE;
+    }
+    location = nautilus_file_get_location (file);
+    return g_file_is_native (location) && nautilus_file_can_write (file);
+}
+
+/* The comment line shows under the item shown alone when it has one, or
+ * while one is being written. */
+static void
+update_comment (NautilusQuickLook *self)
+{
+    NautilusFile *file = shown_file (self);
+    gboolean editing = gtk_widget_has_focus (GTK_WIDGET (self->comment));
+    const char *comment;
+
+    if (!can_comment (file))
+    {
+        file = NULL;
+    }
+    if (file != self->comment_file)
+    {
+        save_comment (self);
+        g_set_object (&self->comment_file, file);
+        editing = FALSE;
+    }
+    comment = file != NULL ? nautilus_file_get_comment (file) : NULL;
+
+    if (!editing && !self->comment_dirty)
+    {
+        self->comment_loading = TRUE;
+        gtk_text_buffer_set_text (gtk_text_view_get_buffer (self->comment), comment != NULL ? comment : "", -1);
+        self->comment_loading = FALSE;
+    }
+    gtk_widget_set_visible (self->comment_row, file != NULL && (comment != NULL || editing));
+}
+
+static void
+on_comment_changed (NautilusQuickLook *self)
+{
+    if (!self->comment_loading)
+    {
+        self->comment_dirty = TRUE;
+    }
+}
+
+static void
+start_comment (NautilusQuickLook *self)
+{
+    if (self->comment_file == NULL)
+    {
+        return;
+    }
+    gtk_widget_set_visible (self->comment_row, TRUE);
+    gtk_widget_grab_focus (GTK_WIDGET (self->comment));
+}
+
+static void
+end_comment (NautilusQuickLook *self,
+             gboolean           keep)
+{
+    if (keep)
+    {
+        save_comment (self);
+    }
+    else
+    {
+        self->comment_dirty = FALSE;
+    }
+    gtk_widget_grab_focus (GTK_WIDGET (self));
+    update_comment (self);
+}
+
 /* ------------------------------------------------------------- Rating */
 
 static void
@@ -404,23 +509,23 @@ update_keys_hint (NautilusQuickLook *self)
     }
     else if (g_strcmp0 (page, "epub") == 0 && nautilus_epub_preview_is_reading (self->epub))
     {
-        text = _("↑/↓ scroll · PgUp/PgDn pages · ,/. sections · R cover · A/D previous/next · 1–5 rate · Enter open · Space close");
+        text = _("↑/↓ scroll · PgUp/PgDn pages · ,/. sections · R cover · A/D previous/next · 1–5 rate · C comment · Enter open · Space close");
     }
     else if (g_strcmp0 (page, "epub") == 0)
     {
-        text = _("R read · A/D previous/next · 1–5 rate · Enter open · Tab full screen · Space close");
+        text = _("R read · A/D previous/next · 1–5 rate · C comment · Enter open · Tab full screen · Space close");
     }
     else if (g_strcmp0 (page, "pdf") == 0)
     {
-        text = _("←/→ ↑/↓ pages · P two pages · W/S or Ctrl+scroll zoom · Q whole page · Z actual size · A/D previous/next · 1–5 rate · Enter open · Space close");
+        text = _("←/→ ↑/↓ pages · P two pages · W/S or Ctrl+scroll zoom · Q whole page · Z actual size · A/D previous/next · 1–5 rate · C comment · Enter open · Space close");
     }
     else if (g_strcmp0 (page, "canvas") == 0)
     {
-        text = _("W/S zoom · Q fit · Z actual size · A/D previous/next · 1–5 rate · Enter open · Tab full screen · Space close");
+        text = _("W/S zoom · Q fit · Z actual size · A/D previous/next · 1–5 rate · C comment · Enter open · Tab full screen · Space close");
     }
     else
     {
-        text = _("A/D previous/next · 1–5 rate · Enter open · Ctrl+O open · Tab full screen · Space close");
+        text = _("A/D previous/next · 1–5 rate · C comment · Enter open · Ctrl+O open · Tab full screen · Space close");
     }
     gtk_label_set_text (self->keys_hint, text);
 }
@@ -484,6 +589,7 @@ show_current (NautilusQuickLook *self)
 
     update_title (self);
     update_rating (self);
+    update_comment (self);
     update_keys_hint (self);
 }
 
@@ -500,6 +606,7 @@ static void
 on_file_changed (NautilusQuickLook *self)
 {
     update_rating (self);
+    update_comment (self);
     update_title (self);
 }
 
@@ -620,6 +727,28 @@ on_key_pressed (GtkEventControllerKey *controller,
     gboolean on_epub = g_strcmp0 (gtk_stack_get_visible_child_name (self->stack), "epub") == 0;
     gboolean reading = on_epub && nautilus_epub_preview_is_reading (self->epub);
     guint key = gdk_keyval_to_lower (keyval);
+
+    /* Writing a comment: the keys are the text's. */
+    if (gtk_widget_has_focus (GTK_WIDGET (self->comment)))
+    {
+        if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && (mods & GDK_SHIFT_MASK) == 0)
+        {
+            end_comment (self, TRUE);
+            return GDK_EVENT_STOP;
+        }
+        if (keyval == GDK_KEY_Escape)
+        {
+            end_comment (self, FALSE);
+            return GDK_EVENT_STOP;
+        }
+        return GDK_EVENT_PROPAGATE;
+    }
+
+    if (mods == 0 && key == GDK_KEY_c && self->comment_file != NULL)
+    {
+        start_comment (self);
+        return GDK_EVENT_STOP;
+    }
 
     if (mods == GDK_CONTROL_MASK && key == GDK_KEY_o)
     {
@@ -1101,6 +1230,7 @@ ql_hide (NautilusQuickLook *self)
     }
 
     self->shown = FALSE;
+    save_comment (self);
     stop_media (self);
     if (ql_is_fullscreen (self))
     {
@@ -1313,7 +1443,38 @@ nautilus_quick_look_init (NautilusQuickLook *self)
     gtk_widget_add_css_class (GTK_WIDGET (self->keys_hint), "quick-look-keys");
     gtk_widget_add_css_class (GTK_WIDGET (self->keys_hint), "dim-label");
     gtk_widget_add_css_class (GTK_WIDGET (self->keys_hint), "caption");
-    adw_toolbar_view_add_bottom_bar (ADW_TOOLBAR_VIEW (toolbar), GTK_WIDGET (self->keys_hint));
+    /* The item's comment, above the key hints. */
+    {
+        GtkEventController *focus = gtk_event_controller_focus_new ();
+        GtkWidget *icon = gtk_image_new_from_icon_name ("chat-bubble-text-symbolic");
+
+        self->comment_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_add_css_class (self->comment_row, "quick-look-comment-row");
+        gtk_widget_set_halign (self->comment_row, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign (icon, GTK_ALIGN_START);
+        gtk_widget_add_css_class (icon, "dim-label");
+        gtk_box_append (GTK_BOX (self->comment_row), icon);
+        self->comment = GTK_TEXT_VIEW (gtk_text_view_new ());
+        gtk_text_view_set_wrap_mode (self->comment, GTK_WRAP_WORD_CHAR);
+        gtk_text_view_set_accepts_tab (self->comment, FALSE);
+        gtk_widget_set_size_request (GTK_WIDGET (self->comment), 360, -1);
+        gtk_widget_add_css_class (GTK_WIDGET (self->comment), "quick-look-comment");
+        gtk_widget_set_tooltip_text (GTK_WIDGET (self->comment), _("Comment (C) · Enter saves · Shift+Enter new line · Esc cancels"));
+        gtk_accessible_update_property (GTK_ACCESSIBLE (self->comment),
+                                        GTK_ACCESSIBLE_PROPERTY_LABEL, _("Comment"), -1);
+        g_signal_connect_swapped (gtk_text_view_get_buffer (self->comment), "changed",
+                                  G_CALLBACK (on_comment_changed), self);
+        g_signal_connect_swapped (focus, "leave", G_CALLBACK (save_comment), self);
+        gtk_widget_add_controller (GTK_WIDGET (self->comment), focus);
+        gtk_box_append (GTK_BOX (self->comment_row), GTK_WIDGET (self->comment));
+        gtk_widget_set_visible (self->comment_row, FALSE);
+
+        GtkWidget *bottom = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+
+        gtk_box_append (GTK_BOX (bottom), self->comment_row);
+        gtk_box_append (GTK_BOX (bottom), GTK_WIDGET (self->keys_hint));
+        adw_toolbar_view_add_bottom_bar (ADW_TOOLBAR_VIEW (toolbar), bottom);
+    }
 
     self->stack = GTK_STACK (gtk_stack_new ());
     gtk_stack_add_named (self->stack, GTK_WIDGET (self->canvas), "canvas");
@@ -1348,6 +1509,8 @@ nautilus_quick_look_init (NautilusQuickLook *self)
 
     g_signal_connect_object (nautilus_flier_settings (), "changed::ratings",
                              G_CALLBACK (update_rating), self, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::comments",
+                             G_CALLBACK (update_comment), self, G_CONNECT_SWAPPED);
 }
 
 static void
@@ -1356,6 +1519,11 @@ nautilus_quick_look_dispose (GObject *object)
     NautilusQuickLook *self = NAUTILUS_QUICK_LOOK (object);
 
     stop_media (self);
+    if (self->comment != NULL)
+    {
+        save_comment (self);
+    }
+    g_clear_object (&self->comment_file);
     watch_files (self, FALSE);
     g_clear_object (&self->alone);
     g_clear_list (&self->files, g_object_unref);

@@ -344,6 +344,11 @@ gboolean                nautilus_file_has_tag                           (Nautilu
 void                    nautilus_file_set_marks_cached                  (NautilusFile                   *file,
 									 guint                           rating,
 									 const char * const             *tags);
+/* A note on the file (user.xdg.comment), or NULL. Change it with
+ * nautilus_labels_set_comment(). */
+const char *            nautilus_file_get_comment                       (NautilusFile                   *file);
+void                    nautilus_file_set_comment_cached                (NautilusFile                   *file,
+									 const char                     *comment);
 
 /* Simple getting and setting top-level metadata. */
 const char *            nautilus_file_get_metadata                      (NautilusFile                   *file,

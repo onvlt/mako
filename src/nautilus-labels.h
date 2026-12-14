@@ -44,6 +44,10 @@ void            nautilus_labels_set_rating       (GList        *files,
 void            nautilus_labels_set_tag          (GList        *files,
                                                   const char   *tag,
                                                   gboolean      on);
+/* A note on the file (user.xdg.comment, as Dolphin keeps it); NULL or ""
+ * removes it. */
+void            nautilus_labels_set_comment      (NautilusFile *file,
+                                                  const char   *comment);
 
 gboolean        nautilus_labels_get_alt_held     (void);
 void            nautilus_labels_set_alt_held     (gboolean      held);

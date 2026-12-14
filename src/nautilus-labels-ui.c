@@ -1193,6 +1193,10 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
                                switch_row_new (_("Run in the _Background"),
                                                _("Keep Mako running after the last window closes, so new windows open at once"),
                                                "run-in-background"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("New _Window Every Time"),
+                                               _("Opening Mako (Super+F, a folder from another app) always opens a new window instead of showing one already open"),
+                                               "always-new-window"));
     adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
 
     /* Copying and moving */

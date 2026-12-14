@@ -102,6 +102,7 @@ Installed-Size: $(du -sk "$ROOT" | cut -f1)
 Depends: $DEPS, gsettings-desktop-schemas, gstreamer1.0-plugins-good, gstreamer1.0-libav,
  libheif-plugin-libde265, libpoppler-glib8t64, libraw23t64
 Recommends: localsearch
+Suggests: ffmpeg, imagemagick, libreoffice-core
 Section: gnome
 Priority: optional
 Homepage: https://github.com/tommkotzu/mako

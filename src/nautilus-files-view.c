@@ -50,6 +50,9 @@
 #include "nautilus-file-operations.h"
 #include "nautilus-file-utilities.h"
 #include "nautilus-labels.h"
+#include "nautilus-context-menu.h"
+#include "nautilus-convert.h"
+#include "nautilus-localsend.h"
 #include "nautilus-labels-ui.h"
 #include "nautilus-file.h"
 #include "nautilus-filename-utilities.h"
@@ -2543,6 +2546,28 @@ action_rate (GSimpleAction *action,
     g_autolist (NautilusFile) selection = nautilus_files_view_get_selection (self);
 
     nautilus_labels_set_rating (selection, g_variant_get_uint32 (parameter));
+}
+
+static void
+action_convert (GSimpleAction *action,
+                GVariant      *parameter,
+                gpointer       user_data)
+{
+    NautilusFilesView *self = NAUTILUS_FILES_VIEW (user_data);
+    g_autolist (NautilusFile) selection = nautilus_files_view_get_selection (self);
+
+    nautilus_convert_run (selection, g_variant_get_string (parameter, NULL), GTK_WIDGET (self));
+}
+
+static void
+action_send_to_device (GSimpleAction *action,
+                       GVariant      *parameter,
+                       gpointer       user_data)
+{
+    NautilusFilesView *self = NAUTILUS_FILES_VIEW (user_data);
+    g_autolist (NautilusFile) selection = nautilus_files_view_get_selection (self);
+
+    nautilus_localsend_present (selection, GTK_WIDGET (self));
 }
 
 static void
@@ -7055,6 +7080,8 @@ const GActionEntry view_entries[] =
     { .name = "properties", .activate = action_properties},
     { .name = "rate", .parameter_type = "u", .activate = action_rate },
     { .name = "edit-tags", .activate = action_edit_tags },
+    { .name = "convert", .activate = action_convert, .parameter_type = "s" },
+    { .name = "send-to-device", .activate = action_send_to_device },
     { .name = "folder-color", .parameter_type = "i", .activate = action_folder_color },
     { .name = "toggle-marks-on-tiles", .activate = action_toggle_marks_on_tiles },
     { .name = "group-by", .parameter_type = "s", .state = "'none'", .change_state = action_group_by },
@@ -7957,6 +7984,9 @@ nautilus_files_view_update_actions_state (NautilusFilesView *self)
         action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group), "edit-tags");
         g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
                                      all_native && g_settings_get_boolean (flier, "tags"));
+        action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group), "send-to-device");
+        g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
+                                     mode == NAUTILUS_MODE_BROWSE && nautilus_localsend_can_send (selection));
         action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group), "folder-color");
         g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
                                      all_native && any_folder &&
@@ -8259,6 +8289,23 @@ update_selection_menu (NautilusFilesView *self,
                                             "hidden-when",
                                             (!show_scripts) ? "action-missing" : NULL);
 
+    /* Convert To and Resize Image, with what fits the selection. */
+    for (guint k = 0; k < 2; k++)
+    {
+        const char *section_id = k == 0 ? "convert-submenu-section" : "resize-submenu-section";
+        const char *submenu_id = k == 0 ? "convert-submenu" : "resize-submenu";
+        gboolean any = mode == NAUTILUS_MODE_BROWSE &&
+                       nautilus_convert_fill_menu (G_MENU (gtk_builder_get_object (builder, section_id)),
+                                                   selection, k == 1);
+
+        object = gtk_builder_get_object (builder, "file-actions-section");
+        i = nautilus_g_menu_model_find_by_string (G_MENU_MODEL (object), "nautilus-menu-item", submenu_id);
+        if (i >= 0 && !any)
+        {
+            g_menu_remove (G_MENU (object), i);
+        }
+    }
+
     const char *view_name = NAUTILUS_IS_NETWORK_VIEW (self->list_base) ? "network" : "normal";
 
     /* Filter  the menus at the end to not interfere with other checks */
@@ -8455,8 +8502,12 @@ nautilus_files_view_pop_up_selection_context_menu (NautilusFilesView *self,
     gtk_popover_set_has_arrow (GTK_POPOVER (self->selection_menu), FALSE);
     gtk_widget_set_halign (self->selection_menu, GTK_ALIGN_START);
 
-    gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (self->selection_menu),
-                                     G_MENU_MODEL (self->selection_menu_model));
+    {
+        g_autoptr (GMenuModel) laid_out = nautilus_context_menu_apply (G_MENU_MODEL (self->selection_menu_model),
+                                                                       "selection");
+
+        gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (self->selection_menu), laid_out);
+    }
     add_marks_rows (self, GTK_POPOVER_MENU (self->selection_menu));
 
     if (point == NULL)
@@ -8504,8 +8555,12 @@ nautilus_files_view_pop_up_background_context_menu (NautilusFilesView *self,
     gtk_widget_set_parent (self->background_menu, GTK_WIDGET (self));
     gtk_popover_set_has_arrow (GTK_POPOVER (self->background_menu), FALSE);
     gtk_widget_set_halign (self->background_menu, GTK_ALIGN_START);
-    gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (self->background_menu),
-                                     G_MENU_MODEL (self->background_menu_model));
+    {
+        g_autoptr (GMenuModel) laid_out = nautilus_context_menu_apply (G_MENU_MODEL (self->background_menu_model),
+                                                                       "background");
+
+        gtk_popover_menu_set_menu_model (GTK_POPOVER_MENU (self->background_menu), laid_out);
+    }
 
     GdkRectangle rect = { 0 };
 

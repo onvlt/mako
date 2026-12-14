@@ -207,6 +207,8 @@ typedef struct
     guint rating;
     gboolean write_tags;
     GStrv tags;
+    gboolean write_comment;
+    char *comment;
 } MarkWrite;
 
 static void
@@ -214,6 +216,7 @@ mark_write_free (MarkWrite *write)
 {
     g_object_unref (write->location);
     g_strfreev (write->tags);
+    g_free (write->comment);
     g_free (write);
 }
 
@@ -293,6 +296,11 @@ write_marks_thread (gpointer data,
                                      : NULL;
 
             set_or_remove_xattr (write->location, "xattr::xdg.tags", value);
+        }
+
+        if (write->write_comment)
+        {
+            set_or_remove_xattr (write->location, "xattr::xdg.comment", write->comment);
         }
     }
 }
@@ -408,6 +416,30 @@ nautilus_labels_set_tag (GList      *files,
                                         (const char * const *) write->tags);
     }
 
+    write_marks (writes);
+}
+
+void
+nautilus_labels_set_comment (NautilusFile *file,
+                             const char   *comment)
+{
+    GPtrArray *writes;
+    MarkWrite *write;
+    g_autofree char *trimmed = g_strstrip (g_strdup (comment != NULL ? comment : ""));
+
+    if (!can_mark (file) || g_strcmp0 (nautilus_file_get_comment (file), trimmed[0] != '\0' ? trimmed : NULL) == 0)
+    {
+        return;
+    }
+
+    writes = g_ptr_array_new_with_free_func ((GDestroyNotify) mark_write_free);
+    write = g_new0 (MarkWrite, 1);
+    write->location = nautilus_file_get_location (file);
+    write->write_comment = TRUE;
+    write->comment = trimmed[0] != '\0' ? g_strdup (trimmed) : NULL;
+    g_ptr_array_add (writes, write);
+
+    nautilus_file_set_comment_cached (file, write->comment);
     write_marks (writes);
 }
 

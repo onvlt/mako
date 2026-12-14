@@ -62,6 +62,12 @@ struct _NautilusInspector
     GtkWidget *tags_box;
     AdwPreferencesGroup *details;
     GList *detail_rows;
+
+    GtkWidget *comment_box;    /* "Comment" title and the text */
+    GtkTextView *comment;
+    NautilusFile *comment_file; /* whose comment the text is */
+    gboolean comment_dirty;
+    gboolean comment_loading;
 };
 
 G_DEFINE_TYPE (NautilusInspector, nautilus_inspector, GTK_TYPE_WIDGET)
@@ -228,6 +234,115 @@ show_selection_details (NautilusInspector *self)
     }
 }
 
+/* ----------------------------------------------------------- Comment */
+
+static void
+save_comment (NautilusInspector *self)
+{
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer (self->comment);
+    GtkTextIter start, end;
+    g_autofree char *text = NULL;
+
+    if (!self->comment_dirty || self->comment_file == NULL)
+    {
+        return;
+    }
+    self->comment_dirty = FALSE;
+    gtk_text_buffer_get_bounds (buffer, &start, &end);
+    text = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+    nautilus_labels_set_comment (self->comment_file, text);
+}
+
+static void
+load_comment (NautilusInspector *self,
+              NautilusFile      *file)
+{
+    const char *comment = file != NULL ? nautilus_file_get_comment (file) : NULL;
+
+    if (file != self->comment_file)
+    {
+        save_comment (self);
+        g_set_object (&self->comment_file, file);
+    }
+    else if (gtk_widget_has_focus (GTK_WIDGET (self->comment)) || self->comment_dirty)
+    {
+        /* Being written: the file's change notice is our own save. */
+        return;
+    }
+
+    self->comment_loading = TRUE;
+    gtk_text_buffer_set_text (gtk_text_view_get_buffer (self->comment), comment != NULL ? comment : "", -1);
+    self->comment_loading = FALSE;
+    self->comment_dirty = FALSE;
+}
+
+static void
+update_comment (NautilusInspector *self)
+{
+    NautilusFile *file = self->files != NULL && self->files->next == NULL ? self->files->data : NULL;
+    gboolean on = file != NULL && g_settings_get_boolean (nautilus_flier_settings (), "comments");
+
+    if (on)
+    {
+        g_autoptr (GFile) location = nautilus_file_get_location (file);
+
+        on = g_file_is_native (location) && nautilus_file_can_write (file);
+    }
+
+    gtk_widget_set_visible (self->comment_box, on);
+    load_comment (self, on ? file : NULL);
+}
+
+static void
+on_comment_changed (NautilusInspector *self)
+{
+    if (!self->comment_loading)
+    {
+        self->comment_dirty = TRUE;
+    }
+}
+
+static void
+on_comment_focus_leave (NautilusInspector *self)
+{
+    save_comment (self);
+}
+
+/* Enter saves (Shift+Enter starts a new line), Escape takes the
+ * change back. Either gives the keys back to the files. */
+static gboolean
+on_comment_key (GtkEventControllerKey *controller,
+                guint                  keyval,
+                guint                  keycode,
+                GdkModifierType        state,
+                NautilusInspector     *self)
+{
+    gboolean enter = keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter;
+
+    if (enter && (state & GDK_SHIFT_MASK) == 0)
+    {
+        save_comment (self);
+    }
+    else if (keyval == GDK_KEY_Escape)
+    {
+        self->comment_dirty = FALSE;
+        g_clear_object (&self->comment_file);
+        update_comment (self);
+    }
+    else
+    {
+        return GDK_EVENT_PROPAGATE;
+    }
+
+    NautilusFilesView *view = self->slot != NULL ? nautilus_window_slot_get_current_view (self->slot) : NULL;
+
+    if (view != NULL)
+    {
+        gtk_widget_grab_focus (GTK_WIDGET (view));
+    }
+    return GDK_EVENT_STOP;
+}
+
 /* ------------------------------------------------------ Rating, tags */
 
 static void
@@ -302,6 +417,7 @@ update_marks (NautilusInspector *self)
         gtk_box_append (GTK_BOX (self->tags_box), edit);
     }
     gtk_widget_set_visible (self->tags_row, tags_on);
+    update_comment (self);
 }
 
 static void
@@ -667,6 +783,7 @@ on_context_pressed (GtkGestureClick   *click,
 
     g_menu_append (show, _("Show Ratings"), "inspector.ratings");
     g_menu_append (show, _("Show Tags"), "inspector.tags");
+    g_menu_append (show, _("Show Comment"), "inspector.comments");
     g_menu_append_section (menu, NULL, G_MENU_MODEL (show));
 
     g_menu_append (side, _("Right"), "win.inspector-side::right");
@@ -692,7 +809,7 @@ setup_menu (NautilusInspector *self)
 {
     GSimpleActionGroup *group = g_simple_action_group_new ();
     GtkGesture *click = gtk_gesture_click_new ();
-    const char *keys[] = { "inspector-density", "ratings", "tags" };
+    const char *keys[] = { "inspector-density", "ratings", "tags", "comments" };
 
     /* Settings actions, named after their keys. */
     for (guint i = 0; i < G_N_ELEMENTS (keys); i++)
@@ -827,6 +944,42 @@ nautilus_inspector_init (NautilusInspector *self)
     adw_preferences_group_add (self->details, self->tags_row);
     gtk_box_append (GTK_BOX (box), GTK_WIDGET (self->details));
 
+    /* Comment */
+    {
+        GtkWidget *title = gtk_label_new (_("Comment"));
+        GtkTextBuffer *buffer;
+        GtkEventController *key = gtk_event_controller_key_new ();
+        GtkEventController *focus = gtk_event_controller_focus_new ();
+
+        self->comment_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
+        gtk_widget_add_css_class (self->comment_box, "inspector-comment-box");
+        gtk_label_set_xalign (GTK_LABEL (title), 0);
+        gtk_widget_add_css_class (title, "inspector-detail-key");
+        gtk_box_append (GTK_BOX (self->comment_box), title);
+
+        self->comment = GTK_TEXT_VIEW (gtk_text_view_new ());
+        gtk_text_view_set_wrap_mode (self->comment, GTK_WRAP_WORD_CHAR);
+        gtk_text_view_set_accepts_tab (self->comment, FALSE);
+        gtk_text_view_set_top_margin (self->comment, 6);
+        gtk_text_view_set_bottom_margin (self->comment, 6);
+        gtk_text_view_set_left_margin (self->comment, 8);
+        gtk_text_view_set_right_margin (self->comment, 8);
+        gtk_widget_add_css_class (GTK_WIDGET (self->comment), "inspector-comment");
+        gtk_widget_set_tooltip_text (GTK_WIDGET (self->comment),
+                                     _("A note on the file, kept with it. Enter saves, Shift+Enter starts a new line."));
+        gtk_accessible_update_property (GTK_ACCESSIBLE (self->comment),
+                                        GTK_ACCESSIBLE_PROPERTY_LABEL, _("Comment"), -1);
+        buffer = gtk_text_view_get_buffer (self->comment);
+        g_signal_connect_swapped (buffer, "changed", G_CALLBACK (on_comment_changed), self);
+        gtk_event_controller_set_propagation_phase (key, GTK_PHASE_CAPTURE);
+        g_signal_connect (key, "key-pressed", G_CALLBACK (on_comment_key), self);
+        gtk_widget_add_controller (GTK_WIDGET (self->comment), key);
+        g_signal_connect_swapped (focus, "leave", G_CALLBACK (on_comment_focus_leave), self);
+        gtk_widget_add_controller (GTK_WIDGET (self->comment), focus);
+        gtk_box_append (GTK_BOX (self->comment_box), GTK_WIDGET (self->comment));
+        gtk_box_append (GTK_BOX (box), self->comment_box);
+    }
+
 
     self->scroller = gtk_scrolled_window_new ();
     gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (self->scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -842,6 +995,8 @@ nautilus_inspector_init (NautilusInspector *self)
                              G_CALLBACK (schedule_update), self, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::tags",
                              G_CALLBACK (schedule_update), self, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::comments",
+                             G_CALLBACK (schedule_update), self, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_labels_get (), "tags-changed",
                              G_CALLBACK (schedule_update), self, G_CONNECT_SWAPPED);
 }
@@ -852,6 +1007,11 @@ nautilus_inspector_dispose (GObject *object)
     NautilusInspector *self = NAUTILUS_INSPECTOR (object);
 
     g_clear_handle_id (&self->update_id, g_source_remove);
+    if (self->comment != NULL)
+    {
+        save_comment (self);
+    }
+    g_clear_object (&self->comment_file);
     disconnect_slot (self);
     watch_files (self, FALSE);
     g_clear_list (&self->files, g_object_unref);

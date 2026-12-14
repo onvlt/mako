@@ -33,6 +33,7 @@
 #include <nautilus-extension.h>
 
 #include "nautilus-column-utilities.h"
+#include "nautilus-context-menu.h"
 #include "nautilus-date-utilities.h"
 #include "nautilus-global-preferences.h"
 
@@ -359,10 +360,12 @@ nautilus_preferences_dialog_show_page (GtkWidget  *parent,
 
     {
         GtkWidget *shortcuts = nautilus_shortcuts_preferences_page_new ();
+        GtkWidget *menu = nautilus_context_menu_preferences_page_new ();
 
         nautilus_labels_add_preferences_pages (preferences_dialog,
                                                ADW_PREFERENCES_PAGE (gtk_builder_get_object (builder, "general_page")),
                                                ADW_PREFERENCES_PAGE (shortcuts));
+        adw_preferences_dialog_add (preferences_dialog, ADW_PREFERENCES_PAGE (menu));
         adw_preferences_dialog_add (preferences_dialog, ADW_PREFERENCES_PAGE (shortcuts));
     }
 

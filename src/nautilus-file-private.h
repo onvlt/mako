@@ -29,9 +29,10 @@
 	"standard::*,access::*,mountable::*,time::*,unix::*,owner::*,selinux::*,id::filesystem,trash::orig-path,trash::deletion-date,metadata::*,recent::*,preview::icon," \
 	NAUTILUS_FILE_MARKS_ATTRIBUTES
 
-/* Ratings and tags, as Dolphin and File Flier store them (user.baloo.rating,
- * user.xdg.tags). Asked for by name, so GIO only reads these two. */
-#define NAUTILUS_FILE_MARKS_ATTRIBUTES "xattr::baloo.rating,xattr::xdg.tags"
+/* Ratings, tags and comments, as Dolphin and File Flier store them
+ * (user.baloo.rating, user.xdg.tags, user.xdg.comment). Asked for by name,
+ * so GIO only reads these. */
+#define NAUTILUS_FILE_MARKS_ATTRIBUTES "xattr::baloo.rating,xattr::xdg.tags,xattr::xdg.comment"
 
 /* These are in the typical sort order. Known things come first, then
  * things where we can't know, finally things where we don't yet know.
@@ -108,6 +109,7 @@ struct NautilusFilePrivate
 	/* 0 (unrated) to 5 stars, and the tags, from extended attributes */
 	guint8 rating;
 	GStrv tags;
+	char *comment;
 
 	/* The following is for file operations in progress. Since
 	 * there are normally only a few of these, we can move them to

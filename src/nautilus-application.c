@@ -382,7 +382,8 @@ nautilus_application_open (GApplication  *app,
     NautilusApplication *self = NAUTILUS_APPLICATION (app);
 
     /* Either open new window or re-open existing location to update selection */
-    NautilusOpenFlags flags = g_strcmp0 (hint, "new-window") == 0
+    NautilusOpenFlags flags = g_strcmp0 (hint, "new-window") == 0 ||
+                              g_settings_get_boolean (nautilus_flier_settings (), "always-new-window")
                               ? NAUTILUS_OPEN_FLAG_NEW_WINDOW
                               : NAUTILUS_OPEN_FLAG_REUSE_EXISTING;
 

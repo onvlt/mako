@@ -933,6 +933,7 @@ finalize (GObject *object)
     g_clear_pointer (&file->details->filesystem_id, g_ref_string_release);
     g_free (file->details->trash_orig_path);
     g_clear_pointer (&file->details->tags, g_strfreev);
+    g_clear_pointer (&file->details->comment, g_free);
 
     g_list_free_full (file->details->pending_extension_emblems, g_free);
     g_list_free_full (file->details->extension_emblems, g_free);
@@ -2506,9 +2507,10 @@ update_marks_from_info (NautilusFile *file,
     /* Remote files don't have these; keep what we know then. */
     if (!g_file_info_has_namespace (info, "xattr") &&
         !g_file_info_has_attribute (info, "xattr::baloo.rating") &&
-        !g_file_info_has_attribute (info, "xattr::xdg.tags"))
+        !g_file_info_has_attribute (info, "xattr::xdg.tags") &&
+        !g_file_info_has_attribute (info, "xattr::xdg.comment"))
     {
-        if (file->details->rating == 0 && file->details->tags == NULL)
+        if (file->details->rating == 0 && file->details->tags == NULL && file->details->comment == NULL)
         {
             return FALSE;
         }
@@ -2527,6 +2529,26 @@ update_marks_from_info (NautilusFile *file,
     {
         g_autofree char *unescaped = unescape_xattr (raw_tags);
         tags = split_tags (unescaped);
+    }
+
+    const char *raw_comment = g_file_info_get_attribute_string (info, "xattr::xdg.comment");
+    g_autofree char *comment = NULL;
+    if (raw_comment != NULL && raw_comment[0] != '\0')
+    {
+        comment = unescape_xattr (raw_comment);
+        if (!g_utf8_validate (comment, -1, NULL))
+        {
+            g_autofree char *raw = g_steal_pointer (&comment);
+
+            comment = g_utf8_make_valid (raw, -1);
+        }
+    }
+
+    if (g_strcmp0 (file->details->comment, comment) != 0)
+    {
+        g_free (file->details->comment);
+        file->details->comment = g_steal_pointer (&comment);
+        changed = TRUE;
     }
 
     if (file->details->rating != rating)
@@ -2559,6 +2581,32 @@ nautilus_file_get_tags (NautilusFile *file)
     g_return_val_if_fail (NAUTILUS_IS_FILE (file), NULL);
 
     return (const char * const *) file->details->tags;
+}
+
+const char *
+nautilus_file_get_comment (NautilusFile *file)
+{
+    g_return_val_if_fail (NAUTILUS_IS_FILE (file), NULL);
+
+    return file->details->comment;
+}
+
+void
+nautilus_file_set_comment_cached (NautilusFile *file,
+                                  const char   *comment)
+{
+    g_return_if_fail (NAUTILUS_IS_FILE (file));
+
+    if (comment != NULL && comment[0] == '\0')
+    {
+        comment = NULL;
+    }
+    if (g_strcmp0 (file->details->comment, comment) != 0)
+    {
+        g_free (file->details->comment);
+        file->details->comment = g_strdup (comment);
+        nautilus_file_changed (file);
+    }
 }
 
 gboolean
