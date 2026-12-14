@@ -8,6 +8,9 @@
  * without it). The bytes go to glycin, which decodes them sandboxed like
  * any other picture.
  *
+ * E-books (EPUB) give their cover picture, found through the package
+ * file the way readers find it.
+ *
  * Binary property lists become XML for the text preview.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -31,6 +34,7 @@ typedef enum
     KIND_IWORK,
     KIND_ICNS,
     KIND_RAW,
+    KIND_EPUB,
 } Kind;
 
 static gboolean
@@ -79,6 +83,11 @@ kind_of (const char *mime_type,
     {
         return KIND_RAW;
     }
+    if (g_content_type_is_a (mime_type, "application/epub+zip") ||
+        (g_content_type_is_a (mime_type, "application/zip") && name_has_suffix (name, ".epub")))
+    {
+        return KIND_EPUB;
+    }
 
     return KIND_NONE;
 }
@@ -91,7 +100,7 @@ nautilus_preview_formats_embedded (const char *mime_type,
 {
     Kind kind = kind_of (mime_type, name);
 
-    return kind == KIND_IWORK || kind == KIND_ICNS || (kind == KIND_RAW && raw_load ());
+    return kind == KIND_IWORK || kind == KIND_ICNS || kind == KIND_EPUB || (kind == KIND_RAW && raw_load ());
 }
 
 /* ------------------------------------------------------------ iWork */
@@ -482,6 +491,429 @@ raw_extract (const char  *path,
     return bytes;
 }
 
+/* ------------------------------------------------------------- E-books */
+
+#define EPUB_TEXT_LIMIT (4 * 1024 * 1024)
+
+/* The entries named in @wanted (path -> NULL), read in one pass over the
+ * zip; their bytes replace the NULLs. With @names, every entry's path is
+ * added to it too. */
+static gboolean
+zip_read_entries (const char  *path,
+                  GHashTable  *wanted,
+                  gboolean   (*also) (const char *name),
+                  GHashTable  *names,
+                  gsize        limit,
+                  GError     **error)
+{
+    struct archive *zip = archive_read_new ();
+    struct archive_entry *entry;
+
+    archive_read_support_format_zip (zip);
+    if (archive_read_open_filename (zip, path, 64 * 1024) != ARCHIVE_OK)
+    {
+        g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", archive_error_string (zip));
+        archive_read_free (zip);
+        return FALSE;
+    }
+
+    while (archive_read_next_header (zip, &entry) == ARCHIVE_OK)
+    {
+        const char *name = archive_entry_pathname (entry);
+        gint64 size = archive_entry_size (entry);
+        g_autoptr (GByteArray) data = NULL;
+        char buffer[64 * 1024];
+        la_ssize_t got;
+
+        if (name == NULL)
+        {
+            continue;
+        }
+        if (names != NULL)
+        {
+            g_hash_table_add (names, g_strdup (name));
+        }
+        if (!g_hash_table_contains (wanted, name) && (also == NULL || !also (name)))
+        {
+            continue;
+        }
+        if (size > (gint64) limit)
+        {
+            continue;
+        }
+
+        data = g_byte_array_sized_new (size > 0 ? size : 64 * 1024);
+        while ((got = archive_read_data (zip, buffer, sizeof buffer)) > 0 && data->len <= limit)
+        {
+            g_byte_array_append (data, (guint8 *) buffer, got);
+        }
+        if (got == 0)
+        {
+            g_hash_table_insert (wanted, g_strdup (name), g_byte_array_free_to_bytes (g_steal_pointer (&data)));
+        }
+    }
+
+    archive_read_free (zip);
+    return TRUE;
+}
+
+static gboolean
+is_package_file (const char *name)
+{
+    return g_str_has_suffix (name, ".opf") || strcmp (name, "META-INF/container.xml") == 0;
+}
+
+/* A link inside the book, made a path in the zip: relative to @base,
+ * percent-decoded, without "." and "..", fragment dropped. */
+static char *
+epub_resolve (const char *base,
+              const char *href)
+{
+    g_autofree char *plain = g_strndup (href, strcspn (href, "#?"));
+    g_autofree char *decoded = g_uri_unescape_string (plain, NULL);
+    g_autofree char *joined = NULL;
+    g_auto (GStrv) parts = NULL;
+    g_autoptr (GPtrArray) kept = g_ptr_array_new ();
+
+    if (decoded == NULL)
+    {
+        decoded = g_strdup (plain);
+    }
+    joined = (decoded[0] == '/' || base == NULL || base[0] == '\0')
+             ? g_strdup (decoded)
+             : g_strconcat (base, "/", decoded, NULL);
+    parts = g_strsplit (joined, "/", -1);
+    for (guint i = 0; parts[i] != NULL; i++)
+    {
+        if (parts[i][0] == '\0' || strcmp (parts[i], ".") == 0)
+        {
+            continue;
+        }
+        if (strcmp (parts[i], "..") == 0)
+        {
+            if (kept->len > 0)
+            {
+                g_ptr_array_remove_index (kept, kept->len - 1);
+            }
+            continue;
+        }
+        g_ptr_array_add (kept, parts[i]);
+    }
+    g_ptr_array_add (kept, NULL);
+
+    return g_strjoinv ("/", (char **) kept->pdata);
+}
+
+static char *
+epub_folder_of (const char *path)
+{
+    const char *slash = strrchr (path, '/');
+
+    return slash != NULL ? g_strndup (path, slash - path) : g_strdup ("");
+}
+
+typedef struct
+{
+    char *rootfile;
+    char *cover_href;       /* manifest item with properties="cover-image" */
+    char *cover_id;         /* <meta name="cover" content="ID"> */
+    char *cover_page;       /* <reference type="cover"> in the guide */
+    char *cover_named;      /* an image item called "cover" */
+    GHashTable *items;      /* id -> href */
+} EpubPackage;
+
+static const char *
+local_name (const char *name)
+{
+    const char *colon = strrchr (name, ':');
+
+    return colon != NULL ? colon + 1 : name;
+}
+
+static const char *
+attribute (const char  *wanted,
+           const char **names,
+           const char **values)
+{
+    for (guint i = 0; names[i] != NULL; i++)
+    {
+        if (g_ascii_strcasecmp (local_name (names[i]), wanted) == 0)
+        {
+            return values[i];
+        }
+    }
+    return NULL;
+}
+
+static void
+epub_start_element (GMarkupParseContext  *context,
+                    const char           *element,
+                    const char          **names,
+                    const char          **values,
+                    gpointer              user_data,
+                    GError              **error)
+{
+    EpubPackage *package = user_data;
+    const char *name = local_name (element);
+
+    if (strcmp (name, "rootfile") == 0 && package->rootfile == NULL)
+    {
+        const char *full_path = attribute ("full-path", names, values);
+
+        package->rootfile = full_path != NULL ? epub_resolve (NULL, full_path) : NULL;
+    }
+    else if (strcmp (name, "meta") == 0 && package->cover_id == NULL)
+    {
+        if (g_strcmp0 (attribute ("name", names, values), "cover") == 0)
+        {
+            package->cover_id = g_strdup (attribute ("content", names, values));
+        }
+    }
+    else if (strcmp (name, "item") == 0)
+    {
+        const char *id = attribute ("id", names, values);
+        const char *href = attribute ("href", names, values);
+        const char *properties = attribute ("properties", names, values);
+        const char *media_type = attribute ("media-type", names, values);
+
+        if (id == NULL || href == NULL)
+        {
+            return;
+        }
+        g_hash_table_replace (package->items, g_strdup (id), g_strdup (href));
+        if (properties != NULL && strstr (properties, "cover-image") != NULL && package->cover_href == NULL)
+        {
+            package->cover_href = g_strdup (href);
+        }
+        if (package->cover_named == NULL && media_type != NULL && g_str_has_prefix (media_type, "image/"))
+        {
+            g_autofree char *lower_id = g_ascii_strdown (id, -1);
+            g_autofree char *lower_href = g_ascii_strdown (href, -1);
+
+            if (strstr (lower_id, "cover") != NULL || strstr (lower_href, "cover") != NULL)
+            {
+                package->cover_named = g_strdup (href);
+            }
+        }
+    }
+    else if (strcmp (name, "reference") == 0 && package->cover_page == NULL)
+    {
+        if (g_strcmp0 (attribute ("type", names, values), "cover") == 0)
+        {
+            package->cover_page = g_strdup (attribute ("href", names, values));
+        }
+    }
+}
+
+/* Reads what it can: a malformed file keeps what came before the error. */
+static void
+epub_parse (GBytes      *bytes,
+            EpubPackage *package)
+{
+    static const GMarkupParser parser = { epub_start_element, NULL, NULL, NULL, NULL };
+    g_autoptr (GMarkupParseContext) context = NULL;
+    gsize size;
+    const char *data = g_bytes_get_data (bytes, &size);
+
+    context = g_markup_parse_context_new (&parser, G_MARKUP_IGNORE_QUALIFIED, package, NULL);
+    if (g_markup_parse_context_parse (context, data, size, NULL))
+    {
+        g_markup_parse_context_end_parse (context, NULL);
+    }
+}
+
+/* The first picture on a cover page, found by looking at the markup
+ * rather than parsing it (pages often use HTML entities XML refuses). */
+static char *
+epub_page_image (GBytes *bytes)
+{
+    gsize size;
+    const char *data = g_bytes_get_data (bytes, &size);
+    g_autofree char *text = g_strndup (data, size);
+    g_autofree char *lower = g_ascii_strdown (text, -1);
+    const char *tags[] = { "<img", "<image", "<svg:image" };
+
+    for (const char *at = lower; at != NULL && *at != '\0';)
+    {
+        const char *found = NULL;
+
+        for (guint i = 0; i < G_N_ELEMENTS (tags); i++)
+        {
+            const char *hit = strstr (at, tags[i]);
+
+            if (hit != NULL && (found == NULL || hit < found))
+            {
+                found = hit;
+            }
+        }
+        if (found == NULL)
+        {
+            break;
+        }
+
+        const char *end = strchr (found, '>');
+        const char *attrs[] = { "src=", "xlink:href=", "href=" };
+
+        for (guint i = 0; i < G_N_ELEMENTS (attrs) && end != NULL; i++)
+        {
+            const char *a = g_strstr_len (found, end - found, attrs[i]);
+
+            if (a != NULL)
+            {
+                const char *value = a + strlen (attrs[i]);
+                char quote = *value;
+
+                if (quote == '"' || quote == '\'')
+                {
+                    const char *close = strchr (value + 1, quote);
+
+                    if (close != NULL)
+                    {
+                        gsize offset = (value + 1) - lower;
+
+                        return g_strndup (text + offset, close - (value + 1));
+                    }
+                }
+            }
+        }
+        at = end;
+    }
+    return NULL;
+}
+
+static GBytes *
+epub_extract (const char  *path,
+              GError     **error)
+{
+    g_autoptr (GHashTable) entries = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                                            (GDestroyNotify) g_bytes_unref);
+    g_autoptr (GHashTable) names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    g_autoptr (GHashTable) items = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    EpubPackage package = { .items = items };
+    g_autofree char *base = NULL;
+    g_autofree char *cover = NULL;
+    GBytes *bytes;
+    GHashTableIter iter;
+    gpointer key;
+
+    /* First pass: the package files and the list of entries. */
+    if (!zip_read_entries (path, entries, is_package_file, names, EPUB_TEXT_LIMIT, error))
+    {
+        return NULL;
+    }
+
+    bytes = g_hash_table_lookup (entries, "META-INF/container.xml");
+    if (bytes != NULL)
+    {
+        epub_parse (bytes, &package);
+    }
+    if (package.rootfile == NULL || g_hash_table_lookup (entries, package.rootfile) == NULL)
+    {
+        g_clear_pointer (&package.rootfile, g_free);
+        g_hash_table_iter_init (&iter, entries);
+        while (g_hash_table_iter_next (&iter, &key, NULL))
+        {
+            if (g_str_has_suffix (key, ".opf"))
+            {
+                package.rootfile = g_strdup (key);
+                break;
+            }
+        }
+    }
+    if (package.rootfile != NULL)
+    {
+        epub_parse (g_hash_table_lookup (entries, package.rootfile), &package);
+        base = epub_folder_of (package.rootfile);
+    }
+
+    /* The cover, best source first. */
+    if (package.cover_href != NULL)
+    {
+        cover = epub_resolve (base, package.cover_href);
+    }
+    if ((cover == NULL || !g_hash_table_contains (names, cover)) && package.cover_id != NULL)
+    {
+        const char *href = g_hash_table_lookup (items, package.cover_id);
+
+        g_free (cover);
+        cover = epub_resolve (base, href != NULL ? href : package.cover_id);
+    }
+    if ((cover == NULL || !g_hash_table_contains (names, cover)) && package.cover_page != NULL)
+    {
+        g_autofree char *page = epub_resolve (base, package.cover_page);
+        g_autoptr (GHashTable) wanted = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                                               (GDestroyNotify) g_bytes_unref);
+
+        g_hash_table_insert (wanted, g_strdup (page), NULL);
+        if (zip_read_entries (path, wanted, NULL, NULL, EPUB_TEXT_LIMIT, NULL) &&
+            (bytes = g_hash_table_lookup (wanted, page)) != NULL)
+        {
+            g_autofree char *src = epub_page_image (bytes);
+            g_autofree char *page_folder = epub_folder_of (page);
+
+            if (src != NULL)
+            {
+                g_free (cover);
+                cover = epub_resolve (page_folder, src);
+            }
+        }
+    }
+    if ((cover == NULL || !g_hash_table_contains (names, cover)) && package.cover_named != NULL)
+    {
+        g_free (cover);
+        cover = epub_resolve (base, package.cover_named);
+    }
+    if (cover == NULL || !g_hash_table_contains (names, cover))
+    {
+        /* Last try: an image in the zip whose name says cover. */
+        g_clear_pointer (&cover, g_free);
+        g_hash_table_iter_init (&iter, names);
+        while (g_hash_table_iter_next (&iter, &key, NULL))
+        {
+            g_autofree char *lower = g_ascii_strdown (key, -1);
+
+            if (strstr (lower, "cover") != NULL &&
+                (g_str_has_suffix (lower, ".jpg") || g_str_has_suffix (lower, ".jpeg") ||
+                 g_str_has_suffix (lower, ".png") || g_str_has_suffix (lower, ".gif") ||
+                 g_str_has_suffix (lower, ".webp")))
+            {
+                cover = g_strdup (key);
+                break;
+            }
+        }
+    }
+
+    g_free (package.rootfile);
+    g_free (package.cover_href);
+    g_free (package.cover_id);
+    g_free (package.cover_page);
+    g_free (package.cover_named);
+
+    if (cover == NULL)
+    {
+        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No cover in the book");
+        return NULL;
+    }
+
+    /* Second pass: the picture. */
+    g_autoptr (GHashTable) wanted = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                                           (GDestroyNotify) g_bytes_unref);
+
+    g_hash_table_insert (wanted, g_strdup (cover), NULL);
+    if (!zip_read_entries (path, wanted, NULL, NULL, MAX_EMBEDDED, error))
+    {
+        return NULL;
+    }
+    bytes = g_hash_table_lookup (wanted, cover);
+    if (bytes == NULL)
+    {
+        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No cover in the book");
+        return NULL;
+    }
+
+    return g_bytes_ref (bytes);
+}
+
 /* ------------------------------------------------------------ Extract */
 
 GBytes *
@@ -514,6 +946,11 @@ nautilus_preview_formats_extract (const char  *path,
         case KIND_RAW:
         {
             return raw_extract (path, error);
+        }
+
+        case KIND_EPUB:
+        {
+            return epub_extract (path, error);
         }
 
         case KIND_NONE:

@@ -30,6 +30,9 @@
 #include "nautilus-global-preferences.h"
 #include "nautilus-file-utilities.h"
 #include "nautilus-hash-queue.h"
+#include "nautilus-preview-formats.h"
+#include <glycin.h>
+#include <glycin-gtk4.h>
 #include <math.h>
 #include <gtk/gtk.h>
 #include <errno.h>
@@ -300,12 +303,30 @@ nautilus_thumbnail_is_mimetype_limited_by_size (const char *mime_type)
     return pixbuf_can_load_type (mime_type);
 }
 
+/* Files with a picture inside (e-book covers, iWork pages, icon files,
+ * camera raw) are thumbnailed here rather than by a thumbnailer: Mako
+ * installed in a home folder can't register one the sandbox can see. */
+static gboolean
+has_embedded_picture (const char *uri,
+                      const char *mime_type)
+{
+    g_autofree char *path = g_filename_from_uri (uri, NULL, NULL);
+    g_autofree char *name = path != NULL ? g_path_get_basename (path) : NULL;
+
+    return path != NULL && nautilus_preview_formats_embedded (mime_type, name);
+}
+
 gboolean
 nautilus_can_thumbnail (const gchar *uri,
                         const gchar *mime_type,
                         time_t       modified_time)
 {
     GnomeDesktopThumbnailFactory *factory = get_thumbnail_factory ();
+
+    if (has_embedded_picture (uri, mime_type))
+    {
+        return !gnome_desktop_thumbnail_factory_has_valid_failed_thumbnail (factory, uri, modified_time);
+    }
 
     return gnome_desktop_thumbnail_factory_can_thumbnail (factory,
                                                           uri,
@@ -550,19 +571,11 @@ thumbnail_saved_cb (GObject      *source_object,
 }
 
 static void
-thumbnail_generated_cb (GObject      *source_object,
-                        GAsyncResult *result,
-                        gpointer      data)
+thumbnail_made (GnomeDesktopThumbnailFactory *thumbnail_factory,
+                NautilusThumbnailInfo        *info,
+                GdkPixbuf                    *pixbuf,
+                GError                       *error)
 {
-    GnomeDesktopThumbnailFactory *thumbnail_factory = GNOME_DESKTOP_THUMBNAIL_FACTORY (source_object);
-    NautilusThumbnailInfo *info = data;
-    g_autoptr (GError) error = NULL;
-    GdkPixbuf *pixbuf = NULL;
-
-    pixbuf = gnome_desktop_thumbnail_factory_generate_thumbnail_finish (thumbnail_factory,
-                                                                        result,
-                                                                        &error);
-
     if (pixbuf != NULL)
     {
         g_autofree gchar *mtime = g_strdup_printf ("%" G_GINT64_FORMAT,
@@ -599,6 +612,95 @@ thumbnail_generated_cb (GObject      *source_object,
                                                                        thumbnail_failed_cb,
                                                                        info);
     }
+}
+
+static void
+thumbnail_generated_cb (GObject      *source_object,
+                        GAsyncResult *result,
+                        gpointer      data)
+{
+    GnomeDesktopThumbnailFactory *thumbnail_factory = GNOME_DESKTOP_THUMBNAIL_FACTORY (source_object);
+    g_autoptr (GError) error = NULL;
+    GdkPixbuf *pixbuf;
+
+    pixbuf = gnome_desktop_thumbnail_factory_generate_thumbnail_finish (thumbnail_factory,
+                                                                        result,
+                                                                        &error);
+    thumbnail_made (thumbnail_factory, data, pixbuf, error);
+}
+
+/* The embedded picture, decoded by glycin (sandboxed like a thumbnailer)
+ * at thumbnail size. Runs in a thread. */
+static void
+embedded_thread (GTask        *task,
+                 gpointer      source,
+                 gpointer      task_data,
+                 GCancellable *cancellable)
+{
+    NautilusThumbnailInfo *info = task_data;
+    g_autofree char *path = g_filename_from_uri (info->image_uri, NULL, NULL);
+    g_autofree char *name = path != NULL ? g_path_get_basename (path) : NULL;
+    guint size = nautilus_thumbnail_get_max_size ();
+    g_autoptr (GError) error = NULL;
+    g_autoptr (GBytes) bytes = NULL;
+    g_autoptr (GlyLoader) loader = NULL;
+    g_autoptr (GlyImage) image = NULL;
+    g_autoptr (GlyFrameRequest) request = NULL;
+    g_autoptr (GlyFrame) frame = NULL;
+    g_autoptr (GdkTexture) texture = NULL;
+    g_autoptr (GdkTextureDownloader) downloader = NULL;
+    g_autoptr (GBytes) pixels = NULL;
+    g_autoptr (GdkPixbuf) full = NULL;
+    gsize stride;
+    int width, height;
+    double scale;
+
+    bytes = path != NULL ? nautilus_preview_formats_extract (path, info->mime_type, name, &error) : NULL;
+    if (bytes == NULL)
+    {
+        g_task_return_error (task, error != NULL ? g_steal_pointer (&error)
+                                                 : g_error_new_literal (G_IO_ERROR, G_IO_ERROR_FAILED, "No picture"));
+        return;
+    }
+
+    loader = gly_loader_new_for_bytes (bytes);
+    image = gly_loader_load (loader, &error);
+    if (image != NULL)
+    {
+        request = gly_frame_request_new ();
+        gly_frame_request_set_scale (request, size, size);
+        frame = gly_image_get_specific_frame (image, request, &error);
+    }
+    if (frame == NULL)
+    {
+        g_task_return_error (task, g_steal_pointer (&error));
+        return;
+    }
+
+    texture = gly_gtk_frame_get_texture (frame);
+    width = gdk_texture_get_width (texture);
+    height = gdk_texture_get_height (texture);
+    downloader = gdk_texture_downloader_new (texture);
+    gdk_texture_downloader_set_format (downloader, GDK_MEMORY_R8G8B8A8);
+    pixels = gdk_texture_downloader_download_bytes (downloader, &stride);
+    full = gdk_pixbuf_new_from_bytes (pixels, GDK_COLORSPACE_RGB, TRUE, 8, width, height, stride);
+
+    scale = MIN (1.0, (double) size / MAX (width, height));
+    g_task_return_pointer (task,
+                           gdk_pixbuf_scale_simple (full, MAX (1, width * scale), MAX (1, height * scale),
+                                                    GDK_INTERP_BILINEAR),
+                           g_object_unref);
+}
+
+static void
+embedded_done_cb (GObject      *source_object,
+                  GAsyncResult *result,
+                  gpointer      data)
+{
+    g_autoptr (GError) error = NULL;
+    GdkPixbuf *pixbuf = g_task_propagate_pointer (G_TASK (result), &error);
+
+    thumbnail_made (get_thumbnail_factory (), data, pixbuf, error);
 }
 
 /* This function is added as a very low priority idle function to start the
@@ -669,6 +771,15 @@ thumbnail_starter_cb (gpointer data)
 
         running_threads += 1;
         g_hash_table_insert (currently_thumbnailing_hash, info->image_uri, info);
+
+        if (has_embedded_picture (info->image_uri, info->mime_type))
+        {
+            g_autoptr (GTask) task = g_task_new (NULL, NULL, embedded_done_cb, info);
+
+            g_task_set_task_data (task, info, NULL);
+            g_task_run_in_thread (task, embedded_thread);
+            continue;
+        }
 
         gnome_desktop_thumbnail_factory_generate_thumbnail_async (thumbnail_factory,
                                                                   info->image_uri,
