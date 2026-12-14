@@ -127,6 +127,7 @@ struct _NautilusWindow
     GtkWidget *inspector_drop_label;
     GtkWidget *inspector_window;   /* the popped-out inspector, or NULL */
     int inspector_docked_side;     /* where it goes back to */
+    gboolean inspector_shown;      /* this window's own; the setting is for new windows */
     double inspector_drag_x, inspector_drag_y;
     int inspector_drag_target;     /* InspectorSide, or -1 */
     GMenuModel *tab_menu_model;
@@ -3323,7 +3324,7 @@ arrange_inspector (NautilusWindow *window)
 {
     GSettings *flier = nautilus_flier_settings ();
     InspectorSide side = g_settings_get_enum (flier, "inspector-side");
-    gboolean visible = g_settings_get_boolean (flier, "inspector-visible");
+    gboolean visible = window->inspector_shown;
     GtkPaned *paned = window->inspector_paned;
     GtkWidget *layout = window->files_overlay;
     gboolean first = side == INSPECTOR_LEFT || side == INSPECTOR_TOP;
@@ -3392,6 +3393,58 @@ arrange_inspector (NautilusWindow *window)
     place_inspector (window);
 }
 
+/* Shows or hides this window's inspector only. The choice is kept as the
+ * setting, which new windows start with. */
+static gboolean writing_inspector_visible;
+
+static void
+set_inspector_shown (NautilusWindow *window,
+                     gboolean        shown)
+{
+    GSettings *flier = nautilus_flier_settings ();
+    GAction *action = g_action_map_lookup_action (G_ACTION_MAP (window), "inspector-visible");
+    gboolean changed = window->inspector_shown != shown;
+
+    window->inspector_shown = shown;
+    if (action != NULL)
+    {
+        g_simple_action_set_state (G_SIMPLE_ACTION (action), g_variant_new_boolean (shown));
+    }
+    if (g_settings_get_boolean (flier, "inspector-visible") != shown)
+    {
+        writing_inspector_visible = TRUE;
+        g_settings_set_boolean (flier, "inspector-visible", shown);
+        writing_inspector_visible = FALSE;
+    }
+    if (changed)
+    {
+        arrange_inspector (window);
+    }
+}
+
+static void
+action_inspector_visible (GSimpleAction *action,
+                          GVariant      *value,
+                          gpointer       user_data)
+{
+    set_inspector_shown (NAUTILUS_WINDOW (user_data), g_variant_get_boolean (value));
+}
+
+/* The setting changed from elsewhere (Ctrl+E, gsettings): the window in
+ * use follows; the others keep theirs. */
+static void
+on_inspector_visible_setting (NautilusWindow *window)
+{
+    GtkApplication *app = GTK_APPLICATION (g_application_get_default ());
+
+    if (writing_inspector_visible || app == NULL ||
+        gtk_application_get_active_window (app) != GTK_WINDOW (window))
+    {
+        return;
+    }
+    set_inspector_shown (window, g_settings_get_boolean (nautilus_flier_settings (), "inspector-visible"));
+}
+
 static void
 action_inspector_pop_out (GSimpleAction *action,
                           GVariant      *parameter,
@@ -3408,7 +3461,7 @@ action_inspector_pop_out (GSimpleAction *action,
     {
         g_settings_set_enum (flier, "inspector-side", INSPECTOR_WINDOW);
     }
-    g_settings_set_boolean (flier, "inspector-visible", TRUE);
+    set_inspector_shown (window, TRUE);
 }
 
 /* Dragging the inspector's grip: the side nearest the pointer gets a
@@ -3549,7 +3602,8 @@ on_active_slot_for_inspector (NautilusWindow *window)
 
 /* Around the window: right, bottom, left, top. */
 static void
-move_inspector (gboolean clockwise)
+move_inspector (NautilusWindow *window,
+                gboolean        clockwise)
 {
     static const InspectorSide order[] = { INSPECTOR_RIGHT, INSPECTOR_BOTTOM, INSPECTOR_LEFT, INSPECTOR_TOP };
     GSettings *flier = nautilus_flier_settings ();
@@ -3559,7 +3613,7 @@ move_inspector (gboolean clockwise)
     if (side == INSPECTOR_WINDOW)
     {
         g_settings_set_enum (flier, "inspector-side", INSPECTOR_RIGHT);
-        g_settings_set_boolean (flier, "inspector-visible", TRUE);
+        set_inspector_shown (window, TRUE);
         return;
     }
 
@@ -3573,7 +3627,7 @@ move_inspector (gboolean clockwise)
 
     at = (at + (clockwise ? 1 : G_N_ELEMENTS (order) - 1)) % G_N_ELEMENTS (order);
     g_settings_set_enum (flier, "inspector-side", order[at]);
-    g_settings_set_boolean (flier, "inspector-visible", TRUE);
+    set_inspector_shown (window, TRUE);
 }
 
 static void
@@ -3581,7 +3635,7 @@ action_inspector_side_next (GSimpleAction *action,
                             GVariant      *parameter,
                             gpointer       user_data)
 {
-    move_inspector (TRUE);
+    move_inspector (NAUTILUS_WINDOW (user_data), TRUE);
 }
 
 static void
@@ -3589,7 +3643,7 @@ action_inspector_side_previous (GSimpleAction *action,
                                 GVariant      *parameter,
                                 gpointer       user_data)
 {
-    move_inspector (FALSE);
+    move_inspector (NAUTILUS_WINDOW (user_data), FALSE);
 }
 
 static void
@@ -3838,7 +3892,6 @@ setup_inspector (NautilusWindow *window)
 {
     GtkWidget *layout = GTK_WIDGET (window->tile_layout);
     GtkWidget *parent = gtk_widget_get_parent (layout);
-    g_autoptr (GAction) visible = g_settings_create_action (nautilus_flier_settings (), "inspector-visible");
     g_autoptr (GAction) side = g_settings_create_action (nautilus_flier_settings (), "inspector-side");
     g_autoptr (GAction) bottom_bar = g_settings_create_action (nautilus_flier_settings (), "bottom-bar");
     g_autoptr (GAction) hints = g_settings_create_action (nautilus_flier_settings (), "shortcut-hints");
@@ -3851,6 +3904,7 @@ setup_inspector (NautilusWindow *window)
         { .name = "inspector-side-next", .activate = action_inspector_side_next },
         { .name = "inspector-side-previous", .activate = action_inspector_side_previous },
         { .name = "inspector-pop-out", .activate = action_inspector_pop_out },
+        { .name = "inspector-visible", .state = "false", .change_state = action_inspector_visible },
         { .name = "view-mode", .parameter_type = "u", .state = "uint32 1", .change_state = action_view_mode },
         { .name = "view-step", .parameter_type = "i", .activate = action_view_step },
         { .name = "show-tag", .parameter_type = "s", .activate = action_show_tag },
@@ -3862,6 +3916,7 @@ setup_inspector (NautilusWindow *window)
     window->inspector = nautilus_inspector_new ();
     gtk_widget_set_overflow (window->inspector, GTK_OVERFLOW_HIDDEN);
     window->inspector_docked_side = INSPECTOR_RIGHT;
+    window->inspector_shown = g_settings_get_boolean (nautilus_flier_settings (), "inspector-visible");
     window->inspector_drag_target = -1;
     window->inspector_paned = GTK_PANED (gtk_paned_new (GTK_ORIENTATION_HORIZONTAL));
     gtk_paned_set_wide_handle (window->inspector_paned, FALSE);
@@ -3901,7 +3956,6 @@ setup_inspector (NautilusWindow *window)
     g_object_unref (layout);
     arrange_inspector (window);
 
-    g_action_map_add_action (G_ACTION_MAP (window), visible);
     g_action_map_add_action (G_ACTION_MAP (window), side);
     g_action_map_add_action (G_ACTION_MAP (window), bottom_bar);
     g_action_map_add_action (G_ACTION_MAP (window), hints);
@@ -3911,9 +3965,11 @@ setup_inspector (NautilusWindow *window)
     g_action_map_add_action (G_ACTION_MAP (window), list_stars);
     g_action_map_add_action_entries (G_ACTION_MAP (window), entries, G_N_ELEMENTS (entries), window);
     g_signal_connect (window, "notify::active-slot", G_CALLBACK (on_active_slot_for_view_mode), NULL);
+    g_simple_action_set_state (G_SIMPLE_ACTION (g_action_map_lookup_action (G_ACTION_MAP (window), "inspector-visible")),
+                               g_variant_new_boolean (window->inspector_shown));
 
     g_signal_connect_object (nautilus_flier_settings (), "changed::inspector-visible",
-                             G_CALLBACK (arrange_inspector), window, G_CONNECT_SWAPPED);
+                             G_CALLBACK (on_inspector_visible_setting), window, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::inspector-side",
                              G_CALLBACK (arrange_inspector), window, G_CONNECT_SWAPPED);
     g_signal_connect_swapped (window->inspector_paned, "notify::position",
