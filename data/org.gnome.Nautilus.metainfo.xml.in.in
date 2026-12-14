@@ -28,6 +28,11 @@
   <url type="vcs-browser">https://github.com/tommkotzu/mako</url>
   <launchable type="desktop-id">@appid@.desktop</launchable>
   <releases>
+    <release version="0.1.12" date="2026-12-14">
+      <description>
+        <p>Send to Device: send files to phones and computers running LocalSend. Convert To and Resize Image in the right-click menu (with FFmpeg, ImageMagick or LibreOffice). A Menu page in Preferences to hide and reorder every right-click item. Comments on files in the inspector and Quick Look. E-book covers as thumbnails. Optionally a new window on every launch.</p>
+      </description>
+    </release>
     <release version="0.1.11" date="2026-12-08">
       <description>
         <p>Make your own colour theme in the online theme editor, with a live preview, and add it with Import Theme in Preferences.</p>
