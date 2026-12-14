@@ -24,6 +24,9 @@ G_DECLARE_FINAL_TYPE (NautilusGraph, nautilus_graph, NAUTILUS, GRAPH, GtkWidget)
 void     nautilus_graph_set_active (NautilusWindowSlot *slot,
                                     gboolean            active);
 gboolean nautilus_graph_is_shown   (NautilusWindowSlot *slot);
+/* Whether the experimental Graph view is offered at all (hidden setting
+ * experimental-graph). */
+gboolean nautilus_graph_enabled    (void);
 /* What the graph has selected, for the inspector: the column's row, or the
  * selected folders; NULL when nothing is, or the graph isn't shown. Notified
  * as the slot's "selection". */

@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include "nautilus-graph.h"
 #include "nautilus-jump.h"
 
 #include <adwaita.h>
@@ -1919,6 +1920,9 @@ pick (const char *query,
             guint wanted = empty || prefix ? 0 : word ? 1 : fuzzy (query, title) ? 2 : 3;
 
             if ((commands && g_str_has_prefix (nautilus_shortcuts_command_action (i), "toolbar.jump-")) ||
+                (!nautilus_graph_enabled () &&
+                 (commands ? g_strcmp0 (nautilus_shortcuts_command_action (i), "win.view-mode(uint32 5)") == 0
+                           : g_strcmp0 (settings[i].key, "graph-view") == 0)) ||
                 wanted != pass)
             {
                 continue;

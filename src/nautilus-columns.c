@@ -1933,7 +1933,8 @@ nautilus_columns_init (NautilusColumns *self)
 
     self->enabled = g_settings_get_boolean (nautilus_flier_settings (), "columns-view");
     self->tree = !self->enabled && g_settings_get_boolean (nautilus_flier_settings (), "tree-view");
-    self->graph = !self->enabled && !self->tree && g_settings_get_boolean (nautilus_flier_settings (), "graph-view");
+    self->graph = !self->enabled && !self->tree && nautilus_graph_enabled () &&
+                  g_settings_get_boolean (nautilus_flier_settings (), "graph-view");
     self->mode = self->graph ? NAUTILUS_COLUMNS_MODE_GRAPH : self->enabled ? NAUTILUS_COLUMNS_MODE_COLUMNS :
                  self->tree ? NAUTILUS_COLUMNS_MODE_TREE : NAUTILUS_COLUMNS_MODE_LIST;
 }

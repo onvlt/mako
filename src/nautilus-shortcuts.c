@@ -16,6 +16,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include "nautilus-graph.h"
 #include "nautilus-shortcuts.h"
 
 #include <adwaita.h>
@@ -1286,7 +1287,8 @@ nautilus_shortcuts_preferences_page_new (void)
             KeyRow *key_row;
             GtkWidget *row;
 
-            if (commands[i].section != sections[s])
+            if (commands[i].section != sections[s] ||
+                (!nautilus_graph_enabled () && g_strcmp0 (commands[i].action, "win.view-mode(uint32 5)") == 0))
             {
                 continue;
             }

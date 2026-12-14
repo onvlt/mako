@@ -4858,6 +4858,12 @@ nautilus_graph_set_active (NautilusWindowSlot *slot,
 }
 
 gboolean
+nautilus_graph_enabled (void)
+{
+    return g_settings_get_boolean (nautilus_flier_settings (), "experimental-graph");
+}
+
+gboolean
 nautilus_graph_is_shown (NautilusWindowSlot *slot)
 {
     GtkWidget *self = g_object_get_data (G_OBJECT (slot), "mako-graph");

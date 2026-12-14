@@ -11,6 +11,7 @@
 
 #define G_LOG_DOMAIN "nautilus-bottom-bar"
 
+#include "nautilus-graph.h"
 #include "nautilus-bottom-bar.h"
 #include "nautilus-shortcuts.h"
 
@@ -404,7 +405,10 @@ build_views_popover (void)
     append_item (views, _("_Tree"), "win.view-mode(uint32 2)");
     append_item (views, _("_Columns"), "win.view-mode(uint32 3)");
     append_item (views, _("_Grid"), "win.view-mode(uint32 4)");
-    append_item (views, _("G_raph (Experimental)"), "win.view-mode(uint32 5)");
+    if (nautilus_graph_enabled ())
+    {
+        append_item (views, _("G_raph (Experimental)"), "win.view-mode(uint32 5)");
+    }
     g_menu_append_section (menu, NULL, G_MENU_MODEL (views));
 
     item = g_menu_item_new (NULL, NULL);

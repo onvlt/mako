@@ -27,6 +27,7 @@
 
 #include <config.h>
 
+#include "nautilus-graph.h"
 #include "nautilus-window.h"
 
 #include <gdk/gdkkeysyms.h>
@@ -3640,6 +3641,10 @@ action_view_mode (GSimpleAction *action,
 {
     NautilusWindow *window = NAUTILUS_WINDOW (user_data);
 
+    if (g_variant_get_uint32 (value) == NAUTILUS_COLUMNS_MODE_GRAPH && !nautilus_graph_enabled ())
+    {
+        return;
+    }
     if (window->mode_columns != NULL)
     {
         nautilus_columns_set_mode (NAUTILUS_COLUMNS (window->mode_columns),
