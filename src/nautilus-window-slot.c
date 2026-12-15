@@ -50,6 +50,7 @@
 #include "nautilus-global-preferences.h"
 #include "nautilus-bottom-bar.h"
 #include "nautilus-columns.h"
+#include "nautilus-localsend.h"
 #include "nautilus-module.h"
 #include "nautilus-monitor.h"
 #include "nautilus-ui-utilities.h"
@@ -1468,6 +1469,25 @@ nautilus_window_slot_open_location_full (NautilusWindowSlot *self,
                                          NautilusFileList   *new_selection)
 {
     GFile *old_location = nautilus_window_slot_get_location (self);
+
+    /* LocalSend's devices show in the tab, over the folder it is in. */
+    if (nautilus_localsend_is_location (location))
+    {
+        if (!nautilus_localsend_enabled ())
+        {
+            /* Turned off in Preferences: there is nothing to show. */
+            return;
+        }
+        if (old_location == NULL)
+        {
+            g_autoptr (GFile) home = g_file_new_for_path (g_get_home_dir ());
+
+            begin_location_change (self, home, NULL, NULL, NAUTILUS_LOCATION_CHANGE_STANDARD, 0);
+        }
+        nautilus_localsend_page_set_shown (self, TRUE);
+        return;
+    }
+    nautilus_localsend_page_set_shown (self, FALSE);
 
     nautilus_window_slot_set_search_global (self, FALSE);
 

@@ -227,6 +227,11 @@
         <attribute name="nautilus-menu-item">resize-submenu</attribute>
         <section id="resize-submenu-section"/>
       </submenu>
+      <submenu>
+        <attribute name="label" translatable="yes">_Rotate</attribute>
+        <attribute name="nautilus-menu-item">rotate-submenu</attribute>
+        <section id="rotate-submenu-section"/>
+      </submenu>
       <item>
         <attribute name="label" translatable="yes">Set as Background…</attribute>
         <attribute name="action">view.set-as-wallpaper</attribute>
@@ -238,7 +243,7 @@
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
       <item>
-        <attribute name="label" translatable="yes">Send to _Device…</attribute>
+        <attribute name="label" translatable="yes">_LocalSend…</attribute>
         <attribute name="action">view.send-to-device</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>

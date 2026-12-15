@@ -1000,7 +1000,8 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
     GtkWidget *appearance = adw_preferences_page_new ();
     GtkWidget *sidebar = adw_preferences_page_new ();
     GtkWidget *organize = adw_preferences_page_new ();
-    GtkWidget *group, *row, *colors_switch, *sidebar_density_row = NULL;
+    GtkWidget *features = adw_preferences_page_new ();
+    GtkWidget *group, *row, *sidebar_density_row = NULL;
     g_autoptr (GSimpleActionGroup) actions = g_simple_action_group_new ();
     g_autoptr (GAction) scheme_action = g_settings_create_action (settings, "folder-color-scheme");
     g_autoptr (GAction) density_action = g_settings_create_action (settings, "density");
@@ -1016,6 +1017,46 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
     adw_preferences_page_set_title (ADW_PREFERENCES_PAGE (organize), _("Organize"));
     adw_preferences_page_set_icon_name (ADW_PREFERENCES_PAGE (organize), "starred-symbolic");
     adw_preferences_page_set_name (ADW_PREFERENCES_PAGE (organize), "organize");
+    adw_preferences_page_set_title (ADW_PREFERENCES_PAGE (features), _("Features"));
+    adw_preferences_page_set_icon_name (ADW_PREFERENCES_PAGE (features), "application-x-addon-symbolic");
+    adw_preferences_page_set_name (ADW_PREFERENCES_PAGE (features), "features");
+
+    /* Features: everything that can be left out, for a leaner Mako. Their
+     * own settings stay on the other pages, dimmed while they are off. */
+    page = features;
+    group = adw_preferences_group_new ();
+    adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Organize"));
+    adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (group),
+                                           _("Stored on the files themselves, so other apps can read them."));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_Ratings"), _("Rate with Ctrl+Alt+1–5, or Alt and click the stars"), "ratings"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_Tags"), _("Colored tags, shared with KDE's Dolphin"), "tags"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_Comments"), _("A note on any file, in the inspector and Quick Look"), "comments"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_Folder Colors"), _("Color folders from the right-click menu"), "folder-colors"));
+    adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
+
+    group = adw_preferences_group_new ();
+    adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Files"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_Picture and Video Tools"),
+                                               _("Convert To, Resize Image and Rotate in the right-click menu. They use FFmpeg, ImageMagick or LibreOffice when installed."),
+                                               "file-tools"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_Built-in Quick Look"),
+                                               _("Preview several files at once, rate them and play videos"),
+                                               "own-quick-look"));
+    adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
+
+    group = adw_preferences_group_new ();
+    adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Sharing"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_LocalSend"),
+                                               _("Send files to phones and computers nearby, without cloud or cable. The other device needs the free LocalSend app (localsend.org)."),
+                                               "localsend"));
+    adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
 
     g_action_map_add_action (G_ACTION_MAP (actions), scheme_action);
     g_action_map_add_action (G_ACTION_MAP (actions), density_action);
@@ -1130,10 +1171,6 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
     adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (group),
                                            _("Stored on the files themselves, so other apps can read them."));
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
-                               switch_row_new (_("_Ratings"), _("Rate with Ctrl+Alt+1–5, or Alt and click the stars"), "ratings"));
-    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
-                               switch_row_new (_("_Tags"), NULL, "tags"));
-    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
                                switch_row_new (_("Show on _Grid Items"), NULL, "marks-on-tiles"));
 
     row = adw_action_row_new ();
@@ -1151,8 +1188,7 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
     adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Folder Colors"));
     adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (group),
                                            _("Folders keep their color when the scheme changes."));
-    colors_switch = switch_row_new (_("_Folder Colors"), NULL, "folder-colors");
-    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), colors_switch);
+    g_settings_bind (settings, "folder-colors", group, "sensitive", G_SETTINGS_BIND_GET);
 
     for (guint i = 0; i < nautilus_labels_get_n_schemes () && i < G_N_ELEMENTS (scheme_nicks); i++)
     {
@@ -1180,7 +1216,6 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
         adw_action_row_set_activatable_widget (ADW_ACTION_ROW (row), check);
         adw_action_row_add_suffix (ADW_ACTION_ROW (row), scheme_preview_new (i));
 
-        g_object_bind_property (colors_switch, "active", row, "sensitive", G_BINDING_SYNC_CREATE);
         adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), row);
     }
     adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
@@ -1267,7 +1302,7 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
             { N_("Home"), "home" }, { N_("Recent Files"), "recent" }, { N_("Starred"), "starred" },
             { N_("Downloads"), "downloads" }, { N_("Documents"), "documents" },
             { N_("Pictures"), "pictures" }, { N_("Videos"), "videos" }, { N_("Music"), "music" },
-            { N_("Network"), "network" }, { N_("Trash"), "trash" },
+            { N_("Network"), "network" }, { N_("LocalSend"), "localsend" }, { N_("Trash"), "trash" },
         };
 
         for (guint i = 0; i < G_N_ELEMENTS (places); i++)
@@ -1283,16 +1318,14 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
     page = organize;
     group = adw_preferences_group_new ();
     adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Quick Look"));
-    row = switch_row_new (_("_Built-in Quick Look"),
-                          _("Preview several files at once, rate them and play videos"),
-                          "own-quick-look");
-    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), row);
+    g_settings_bind (settings, "own-quick-look", group, "sensitive", G_SETTINGS_BIND_GET);
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
                                switch_row_new (_("Show _Names"), NULL, "quick-look-names"));
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
                                switch_row_new (_("Show Ratings and Ta_gs"), NULL, "quick-look-marks"));
     adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
 
+    adw_preferences_dialog_add (dialog, ADW_PREFERENCES_PAGE (features));
     adw_preferences_dialog_add (dialog, ADW_PREFERENCES_PAGE (appearance));
     adw_preferences_dialog_add (dialog, ADW_PREFERENCES_PAGE (sidebar));
     adw_preferences_dialog_add (dialog, ADW_PREFERENCES_PAGE (organize));

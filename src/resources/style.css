@@ -1223,3 +1223,49 @@ popover .graph-preview { padding: 4px; min-width: 460px; }
 popover .graph-preview flowboxchild { padding: 6px 2px; border-radius: 10px; }
 popover .graph-preview flowboxchild:hover { background-color: color-mix(in srgb, currentColor 8%, transparent); }
 popover .graph-preview flowboxchild label { font-size: 0.85em; }
+
+/* LocalSend: AirDrop-like faces */
+.localsend-accent {
+  color: var(--accent-bg-color);
+}
+.localsend-devices > flowboxchild.localsend-card {
+  padding: 6px 4px;
+  min-width: 128px;
+  border-radius: 14px;
+  background: none;
+}
+.localsend-devices > flowboxchild.localsend-card:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
+  outline-offset: -2px;
+}
+.localsend-icon {
+  color: var(--accent-fg-color);
+  -gtk-icon-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}
+.localsend-name {
+  font-weight: 600;
+}
+.localsend-check {
+  padding: 3px;
+  border-radius: 999px;
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+  box-shadow: 0 0 0 2px var(--window-bg-color);
+  -gtk-icon-size: 12px;
+}
+button.localsend-cancel {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  background-color: var(--window-bg-color);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+  -gtk-icon-size: 12px;
+}
+.localsend-status { font-weight: 600; }
+.localsend-status.accent { color: var(--accent-color); }
+.localsend-status.success { color: var(--success-color); }
+.localsend-status.error { color: var(--error-color); }
+.localsend-bar {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-color);
+}

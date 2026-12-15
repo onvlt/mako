@@ -42,6 +42,7 @@ typedef enum
     KIND_AUDIO,
     KIND_DOCUMENT,
     KIND_RESIZE,
+    KIND_ROTATE,
 } Kind;
 
 typedef struct
@@ -74,11 +75,15 @@ static const Target targets[] =
     { "resize-small", KIND_RESIZE, N_("Small (640 px)"), NULL, 640, N_("small") },
     { "resize-medium", KIND_RESIZE, N_("Medium (1280 px)"), NULL, 1280, N_("medium") },
     { "resize-big", KIND_RESIZE, N_("Big (1920 px)"), NULL, 1920, N_("big") },
+    /* Turned in place; size is the turn, clockwise. */
+    { "rotate-right", KIND_ROTATE, N_("Rotate Right"), NULL, 90, NULL },
+    { "rotate-left", KIND_ROTATE, N_("Rotate Left"), NULL, 270, NULL },
+    { "rotate-180", KIND_ROTATE, N_("Upside Down"), NULL, 180, NULL },
 };
 
 static const char *kind_names[] =
 {
-    N_("Picture"), N_("Video"), N_("Sound"), N_("Document"), N_("Resize"),
+    N_("Picture"), N_("Video"), N_("Sound"), N_("Document"), N_("Resize"), N_("Rotate"),
 };
 
 static const Target *
@@ -146,6 +151,13 @@ program_for (const Target *target)
             return magick () != NULL ? magick () : ffmpeg ();
         }
 
+        case KIND_ROTATE:
+        {
+            /* Pictures by ImageMagick when there is one, videos by FFmpeg;
+             * which a file gets is up to rotate_program (). */
+            return magick () != NULL ? magick () : ffmpeg ();
+        }
+
         case KIND_PICTURE:
         {
             if (magick () != NULL)
@@ -184,6 +196,7 @@ nautilus_convert_target_missing (const char *id)
     {
         case KIND_PICTURE:
         case KIND_RESIZE:
+        case KIND_ROTATE:
         {
             return "ImageMagick";
         }
@@ -293,6 +306,20 @@ fits (const Target *target,
         return g_str_has_prefix (mime, "image/") && !g_str_has_prefix (mime, "image/svg") &&
                !g_str_has_prefix (mime, "image/vnd.djvu") && extension != NULL;
     }
+    if (target->kind == KIND_ROTATE)
+    {
+        if (extension == NULL)
+        {
+            return FALSE;
+        }
+        if (g_str_has_prefix (mime, "video/"))
+        {
+            return ffmpeg () != NULL;
+        }
+        return g_str_has_prefix (mime, "image/") && !g_str_has_prefix (mime, "image/svg") &&
+               !g_str_has_prefix (mime, "image/vnd.djvu") && !g_str_has_prefix (mime, "image/x-") &&
+               (magick () != NULL || ffmpeg () != NULL);
+    }
     /* Not to the format it already has. */
     if (extension != NULL && g_ascii_strcasecmp (extension, target->extension) == 0)
     {
@@ -330,16 +357,16 @@ fits (const Target *target,
 }
 
 gboolean
-nautilus_convert_fill_menu (GMenu    *section,
-                            GList    *files,
-                            gboolean  resize)
+nautilus_convert_fill_menu (GMenu               *section,
+                            GList               *files,
+                            NautilusConvertMenu  which)
 {
     g_auto (GStrv) ids = NULL;
     g_auto (GStrv) hidden = NULL;
     gboolean any = FALSE;
 
     g_menu_remove_all (section);
-    if (files == NULL)
+    if (files == NULL || !g_settings_get_boolean (nautilus_flier_settings (), "file-tools"))
     {
         return FALSE;
     }
@@ -360,7 +387,12 @@ nautilus_convert_fill_menu (GMenu    *section,
         const Target *target = find_target (ids[i]);
         gboolean all = TRUE;
 
-        if (target == NULL || (target->kind == KIND_RESIZE) != resize ||
+        NautilusConvertMenu menu = target == NULL ? NAUTILUS_CONVERT_MENU_CONVERT
+                                   : target->kind == KIND_RESIZE ? NAUTILUS_CONVERT_MENU_RESIZE
+                                   : target->kind == KIND_ROTATE ? NAUTILUS_CONVERT_MENU_ROTATE
+                                   : NAUTILUS_CONVERT_MENU_CONVERT;
+
+        if (target == NULL || menu != which ||
             g_strv_contains ((const char * const *) hidden, target->id) || program_for (target) == NULL)
         {
             continue;
@@ -482,6 +514,55 @@ free_destination (NautilusFile *file,
     return NULL;
 }
 
+static gboolean
+is_video (NautilusFile *file)
+{
+    const char *mime = nautilus_file_get_mime_type (file);
+
+    return mime != NULL && g_str_has_prefix (mime, "video/");
+}
+
+/* Videos whose container keeps a rotation of its own: turned by changing
+ * that, with nothing encoded again. */
+static gboolean
+keeps_rotation (const char *extension)
+{
+    static const char *kinds[] = { "mp4", "m4v", "mov", "3gp", "3g2" };
+
+    for (guint i = 0; i < G_N_ELEMENTS (kinds); i++)
+    {
+        if (g_ascii_strcasecmp (extension, kinds[i]) == 0)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The rotation a video already has, counter-clockwise as FFmpeg counts. */
+static int
+video_rotation (const char *input)
+{
+    g_autofree char *probe = g_find_program_in_path ("ffprobe");
+    g_autofree char *out = NULL;
+    const char *argv[] = { probe, "-v", "error", "-select_streams", "v:0",
+                           "-show_entries", "stream_side_data=rotation", "-of", "csv=p=0", input, NULL };
+
+    if (probe == NULL ||
+        !g_spawn_sync (NULL, (char **) argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL, NULL, NULL) ||
+        out == NULL)
+    {
+        return 0;
+    }
+    return (int) g_ascii_strtoll (g_strstrip (out), NULL, 10);
+}
+
+static const char *
+transpose_for (guint clockwise)
+{
+    return clockwise == 90 ? "transpose=1" : clockwise == 270 ? "transpose=2" : "hflip,vflip";
+}
+
 static GPtrArray *
 command_for (Job        *job,
              const char *input,
@@ -496,7 +577,51 @@ command_for (Job        *job,
                                 for (guint _i = 0; _i < G_N_ELEMENTS (_a); _i++) \
                                     g_ptr_array_add (argv, g_strdup (_a[_i])); } G_STMT_END
 
-    if (target->kind == KIND_RESIZE && g_strcmp0 (program, magick ()) == 0)
+    if (target->kind == KIND_ROTATE && is_video (job->current->data))
+    {
+        ADD (ffmpeg (), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1");
+        if (keeps_rotation (ext))
+        {
+            /* The display rotation only, counter-clockwise, on top of the
+             * one it has. */
+            int turn = ((video_rotation (input) - (int) target->size) % 360 + 360) % 360;
+            g_autofree char *degrees = g_strdup_printf ("%d", turn > 180 ? turn - 360 : turn);
+
+            ADD ("-display_rotation:v:0", degrees, "-i", input, "-map", "0", "-c", "copy",
+                 "-map_metadata", "0", "-ignore_unknown");
+            if (g_ascii_strcasecmp (ext, "mov") != 0)
+            {
+                ADD ("-movflags", "+faststart");
+            }
+        }
+        else
+        {
+            ADD ("-i", input, "-vf", transpose_for (target->size), "-c:a", "copy");
+            if (g_ascii_strcasecmp (ext, "webm") == 0)
+            {
+                ADD ("-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1");
+            }
+            else
+            {
+                ADD ("-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p");
+            }
+        }
+        ADD ("-y", output);
+    }
+    else if (target->kind == KIND_ROTATE && magick () != NULL)
+    {
+        /* Turned as the camera held it first, then turned; JPEGs keep
+         * their quality. */
+        g_autofree char *degrees = g_strdup_printf ("%u", target->size);
+
+        ADD (magick (), input, "-auto-orient", "-rotate", degrees, output);
+    }
+    else if (target->kind == KIND_ROTATE)
+    {
+        ADD (ffmpeg (), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-i", input,
+             "-vf", transpose_for (target->size), "-frames:v", "1", "-update", "1", "-y", output);
+    }
+    else if (target->kind == KIND_RESIZE && g_strcmp0 (program, magick ()) == 0)
     {
         /* Only ever smaller ("\>"), every frame of an animation kept. */
         g_autofree char *geometry = g_strdup_printf ("%ux%u>", target->size, target->size);
@@ -717,6 +842,13 @@ on_process_done (GObject      *source,
         ok = g_file_move (from, job->destination, G_FILE_COPY_NONE, NULL, NULL, NULL, &error);
     }
 
+    if (ok && job->target->kind == KIND_ROTATE)
+    {
+        g_autoptr (GFile) location = nautilus_file_get_location (file);
+
+        ok = g_file_move (job->destination, location, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, &error);
+    }
+
     if (!ok)
     {
         /* Nothing half-written left behind. */
@@ -764,8 +896,11 @@ job_finish (Job *job)
     }
     else if (job->done > 0 && NAUTILUS_IS_WINDOW (root))
     {
-        g_autofree char *title = g_strdup_printf (ngettext ("Converted %u file", "Converted %u files", job->done),
-                                                  job->done);
+        g_autofree char *title = job->target->kind == KIND_ROTATE
+                                 ? g_strdup_printf (ngettext ("Rotated %u file", "Rotated %u files", job->done),
+                                                    job->done)
+                                 : g_strdup_printf (ngettext ("Converted %u file", "Converted %u files", job->done),
+                                                    job->done);
 
         nautilus_window_show_toast (NAUTILUS_WINDOW (root), adw_toast_new (title));
     }
@@ -796,22 +931,38 @@ job_next (Job *job)
     {
         g_autofree char *extension = extension_for (job->target, file);
 
-        job->destination = free_destination (file, extension,
-                                             job->target->suffix != NULL ? _(job->target->suffix) : NULL);
+        if (job->target->kind == KIND_ROTATE)
+        {
+            /* Written beside, then put in the original's place. */
+            g_autoptr (GFile) parent = g_file_get_parent (location);
+            g_autofree char *name = g_file_get_basename (location);
+            g_autofree char *temp = g_strdup_printf (".%s.mako-rotate-%u.%s", name, g_random_int (), extension);
+
+            job->destination = g_file_get_child (parent, temp);
+        }
+        else
+        {
+            job->destination = free_destination (file, extension,
+                                                 job->target->suffix != NULL ? _(job->target->suffix) : NULL);
+        }
     }
     job->duration = 0;
 
     {
         gboolean resize = job->target->kind == KIND_RESIZE;
+        gboolean rotate = job->target->kind == KIND_ROTATE;
         g_autofree char *extension = extension_for (job->target, file);
         g_autofree char *to = g_utf8_strup (extension, -1);
-        g_autofree char *status = resize
+        g_autofree char *status = rotate
+                                  ? g_strdup_printf (_("Rotating “%s”"), nautilus_file_get_display_name (file))
+                                  : resize
                                   ? g_strdup_printf (_("Resizing “%s”"), nautilus_file_get_display_name (file))
                                   : g_strdup_printf (_("Converting “%s” to %s"),
                                                      nautilus_file_get_display_name (file), to);
         g_autofree char *details = g_strdup_printf (_("%u of %u"), job->index + 1, job->n);
-        g_autofree char *short_status = resize ? g_strdup (_("Resizing pictures"))
-                                               : g_strdup_printf (_("Converting to %s"), to);
+        g_autofree char *short_status = rotate ? g_strdup (_("Rotating"))
+                                        : resize ? g_strdup (_("Resizing pictures"))
+                                        : g_strdup_printf (_("Converting to %s"), to);
 
         nautilus_progress_info_set_status (job->info, status, short_status);
         nautilus_progress_info_set_details (job->info, details);

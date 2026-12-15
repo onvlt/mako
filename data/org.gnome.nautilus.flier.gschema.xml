@@ -152,6 +152,16 @@
       <summary>New window on every launch</summary>
       <description>Opening Mako (a shortcut such as Super+F, the dock with files, a folder from another app) always opens a new window instead of bringing forward one that shows the folder already.</description>
     </key>
+    <key type="b" name="localsend">
+      <default>true</default>
+      <summary>LocalSend</summary>
+      <description>Offer sending files to phones and computers nearby with LocalSend: the sidebar place and the LocalSend… menu item. The other device needs the LocalSend app.</description>
+    </key>
+    <key type="b" name="file-tools">
+      <default>true</default>
+      <summary>Picture and video tools</summary>
+      <description>Offer Convert To, Resize Image and Rotate in the right-click menu (they use FFmpeg, ImageMagick or LibreOffice when installed).</description>
+    </key>
     <key type="b" name="comments">
       <default>true</default>
       <summary>Comments</summary>

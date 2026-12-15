@@ -34,6 +34,7 @@
 #include "nautilus-global-preferences.h"
 #include "nautilus-labels.h"
 #include "nautilus-labels-ui.h"
+#include "nautilus-localsend.h"
 #include "nautilus-properties.h"
 #include "nautilus-scheme.h"
 #include "nautilus-sidebar-row.h"
@@ -1826,6 +1827,18 @@ update_places (NautilusSidebar *sidebar)
         g_object_unref (start_icon);
     }
 
+    /* LocalSend: the devices nearby, to send files to */
+    if (!place_hidden ("localsend") && g_settings_get_boolean (nautilus_flier_settings (), "localsend"))
+    {
+        start_icon = g_themed_icon_new_with_default_fallbacks ("send-to-symbolic");
+        add_place (sidebar, NAUTILUS_SIDEBAR_ROW_BUILT_IN,
+                   NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS,
+                   _("LocalSend"), start_icon, NULL, NAUTILUS_LOCALSEND_URI,
+                   NULL, NULL, NULL, NULL, 0,
+                   _("Send files to phones and computers nearby"));
+        g_object_unref (start_icon);
+    }
+
     /* Trash */
     if (sidebar->show_trash && !place_hidden ("trash"))
     {
@@ -2299,6 +2312,12 @@ check_valid_drop_target (NautilusSidebar    *sidebar,
             g_free (uri);
             return FALSE;
         }
+        /* Files dropped on LocalSend are offered to the devices. */
+        if (g_strcmp0 (uri, NAUTILUS_LOCALSEND_URI) == 0)
+        {
+            g_free (uri);
+            return G_VALUE_HOLDS (value, GDK_TYPE_FILE_LIST);
+        }
     }
 
     /* Dragging a bookmark? */
@@ -2533,7 +2552,8 @@ drag_motion_callback (GtkDropTarget   *target,
          * file move/copy operation itself, or if we should only try to
          * create bookmarks out of the dragged URIs.
          */
-        if (place_type == NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK)
+        if (place_type == NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK ||
+            g_strcmp0 (drop_target_uri, NAUTILUS_LOCALSEND_URI) == 0)
         {
             action = GDK_ACTION_COPY;
         }
@@ -2680,6 +2700,10 @@ drag_drop_callback (GtkDropTarget   *target,
         if (target_place_type == NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK)
         {
             drop_files_as_bookmarks (sidebar, file_list, target_order_index);
+        }
+        else if (g_strcmp0 (target_uri, NAUTILUS_LOCALSEND_URI) == 0)
+        {
+            nautilus_localsend_present_locations (file_list, GTK_WIDGET (sidebar));
         }
         else
         {
@@ -4933,6 +4957,8 @@ nautilus_sidebar_init (NautilusSidebar *sidebar)
     g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-group-order",
                              G_CALLBACK (on_order_changed), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-hidden-places",
+                             G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::localsend",
                              G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-groups",
                              G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);

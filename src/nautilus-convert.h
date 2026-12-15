@@ -16,9 +16,18 @@ G_BEGIN_DECLS
  * every file of @files, in the user's order, leaving out hidden ones and
  * those whose tool isn't installed: the formats, or with @resize the
  * picture sizes. Returns whether it added any. */
-gboolean    nautilus_convert_fill_menu   (GMenu      *section,
-                                          GList      *files,
-                                          gboolean    resize);
+typedef enum
+{
+    NAUTILUS_CONVERT_MENU_CONVERT,
+    NAUTILUS_CONVERT_MENU_RESIZE,
+    NAUTILUS_CONVERT_MENU_ROTATE,
+} NautilusConvertMenu;
+
+/* Fills @section with what fits @files in Convert To, Resize Image or
+ * Rotate; FALSE when nothing does. */
+gboolean    nautilus_convert_fill_menu   (GMenu              *section,
+                                          GList              *files,
+                                          NautilusConvertMenu which);
 
 /* Converts @files (NautilusFile) to the target @id, one after the other,
  * next to the originals, as an operation in the progress panel. */

@@ -7986,7 +7986,8 @@ nautilus_files_view_update_actions_state (NautilusFilesView *self)
                                      all_native && g_settings_get_boolean (flier, "tags"));
         action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group), "send-to-device");
         g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
-                                     mode == NAUTILUS_MODE_BROWSE && nautilus_localsend_can_send (selection));
+                                     mode == NAUTILUS_MODE_BROWSE && g_settings_get_boolean (flier, "localsend") &&
+                                     nautilus_localsend_can_send (selection));
         action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group), "folder-color");
         g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
                                      all_native && any_folder &&
@@ -8289,14 +8290,16 @@ update_selection_menu (NautilusFilesView *self,
                                             "hidden-when",
                                             (!show_scripts) ? "action-missing" : NULL);
 
-    /* Convert To and Resize Image, with what fits the selection. */
-    for (guint k = 0; k < 2; k++)
+    /* Convert To, Resize Image and Rotate, with what fits the selection. */
+    for (guint k = 0; k < 3; k++)
     {
-        const char *section_id = k == 0 ? "convert-submenu-section" : "resize-submenu-section";
-        const char *submenu_id = k == 0 ? "convert-submenu" : "resize-submenu";
+        static const char *section_ids[] = { "convert-submenu-section", "resize-submenu-section", "rotate-submenu-section" };
+        static const char *submenu_ids[] = { "convert-submenu", "resize-submenu", "rotate-submenu" };
+        const char *section_id = section_ids[k];
+        const char *submenu_id = submenu_ids[k];
         gboolean any = mode == NAUTILUS_MODE_BROWSE &&
                        nautilus_convert_fill_menu (G_MENU (gtk_builder_get_object (builder, section_id)),
-                                                   selection, k == 1);
+                                                   selection, (NautilusConvertMenu) k);
 
         object = gtk_builder_get_object (builder, "file-actions-section");
         i = nautilus_g_menu_model_find_by_string (G_MENU_MODEL (object), "nautilus-menu-item", submenu_id);

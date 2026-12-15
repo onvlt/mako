@@ -33,6 +33,9 @@ https://github.com/user-attachments/assets/1a1a578e-7426-485a-a1e6-026c1ab35ce3
 | **Ratings and tags** | Stored on the files, compatible with Dolphin |
 | **Jump to** | `Ctrl+E`: any folder, file, command or setting by name |
 | **Commands** | `F1`: every command and its key, all keys changeable |
+| **LocalSend** | Send files to phones and computers nearby, no cloud or cable: drop them on a device in the LocalSend place in the sidebar, or right-click → LocalSend… Pick several devices to send to all at once. The other device needs the free [LocalSend](https://localsend.org) app open; to receive on this computer too, install LocalSend here and Mako starts it in the background |
+| **Picture and video tools** | Right-click → Convert To, Resize Image and Rotate (turned in place, phone videos without re-encoding). Uses FFmpeg, ImageMagick and LibreOffice when installed |
+| **Only what you want** | Preferences → Features turns off LocalSend, the picture tools, ratings, tags, comments, folder colours or the built-in Quick Look for a leaner Mako |
 | **Look** | 14 colour themes, or make your own in the [online theme editor](https://tommkotzu.github.io/mako/theme/) and add it with Preferences → Appearance → Import Theme; folder colours, see-through window |
 
 ## Install
