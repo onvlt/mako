@@ -106,6 +106,17 @@ typedef struct
     NautilusCopyCallback done_callback;
     gpointer done_callback_data;
     gboolean queued; /* waits for the copy or move before it */
+
+    /* Plain files going into a folder the copy just made run on a few
+     * threads at once (see fast_copy_*): many small files are bound by
+     * per-file system calls, which a single thread does one by one. */
+    GThreadPool *fast_pool;
+    GMutex fast_mutex;
+    GCond fast_cond;
+    int fast_files;           /* done by the pool, not yet in transfer_info */
+    goffset fast_bytes;
+    gint64 last_log_us;       /* the copy log: at most a line every few ms */
+    int unlogged;
 } CopyMoveJob;
 
 typedef struct
@@ -3295,6 +3306,56 @@ log_name (GFile *file,
     return rel != NULL ? rel : g_file_get_parse_name (file);
 }
 
+/* A line in the copy log for a copied file: every one that is big or
+ * slow, the small fast ones at most every 20 ms (the log keeps 200 lines;
+ * formatting a line for each of 100 000 tiny files cost real time). */
+static void
+log_copied (CopyMoveJob *copy_job,
+            GFile       *src,
+            GFile       *dest,
+            GFile       *dest_dir,
+            goffset      size,
+            double       secs)
+{
+    CommonJob *job = (CommonJob *) copy_job;
+    gint64 now = g_get_monotonic_time ();
+    int skipped;
+    g_autofree char *log_src = NULL;
+    g_autofree char *log_dest = NULL;
+    g_autofree char *log_size = NULL;
+
+    if (size < 1024 * 1024 && secs < 0.1)
+    {
+        g_mutex_lock (&copy_job->fast_mutex);
+        if (now - copy_job->last_log_us < 20 * G_TIME_SPAN_MILLISECOND)
+        {
+            copy_job->unlogged++;
+            g_mutex_unlock (&copy_job->fast_mutex);
+            return;
+        }
+        copy_job->last_log_us = now;
+        skipped = copy_job->unlogged;
+        copy_job->unlogged = 0;
+        g_mutex_unlock (&copy_job->fast_mutex);
+        if (skipped > 0)
+        {
+            nautilus_progress_info_log (job->progress, "… %d more", skipped);
+        }
+    }
+
+    log_src = log_name (src, copy_job->files->data);
+    log_dest = log_name (dest, copy_job->destination != NULL ? copy_job->destination : dest_dir);
+    log_size = g_format_size (size);
+    if (secs >= 0.1)
+    {
+        nautilus_progress_info_log (job->progress, "'%s' -> '%s'  %s  %.1f s", log_src, log_dest, log_size, secs);
+    }
+    else
+    {
+        nautilus_progress_info_log (job->progress, "'%s' -> '%s'  %s", log_src, log_dest, log_size);
+    }
+}
+
 static void
 report_copy_progress (CopyMoveJob  *copy_job,
                       SourceInfo   *source_info,
@@ -3989,6 +4050,13 @@ map_possibly_volatile_file_to_real (GFile         *volatile_file,
     GFile *real_file = NULL;
     GFileInfo *info = NULL;
 
+    /* Local files are never volatile (only some GVfs backends, such as
+     * Google Drive, mark files so): save a stat per copied file. */
+    if (g_file_has_uri_scheme (volatile_file, "file"))
+    {
+        return g_object_ref (volatile_file);
+    }
+
     info = g_file_query_info (volatile_file,
                               G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK ","
                               G_FILE_ATTRIBUTE_STANDARD_IS_VOLATILE ","
@@ -4224,6 +4292,138 @@ create_dest_dir (CommonJob  *job,
  * g_file_move() or g_file_copy() call with
  * the new destination.
  */
+/* ------------------------------------------------- Parallel small copies
+ *
+ * A folder the copy has just made is empty, so its plain files can't
+ * collide with anything there: copy_move_directory () hands them to a few
+ * threads and waits for them before it finishes the folder. Whatever fails
+ * goes the usual way afterwards (copy_move_file ()), with its dialogs. */
+
+#define FAST_COPY_THREADS 4
+
+typedef struct
+{
+    int pending;               /* under the job's fast_mutex */
+    GPtrArray *failed;         /* GFile: the sources to copy the usual way */
+} FastBatch;
+
+typedef struct
+{
+    CopyMoveJob *job;
+    FastBatch *batch;
+    GFile *src;
+    GFile *dest_dir;
+    char *dest_fs_type;
+    gboolean same_fs;
+    GFileCopyFlags flags;
+    goffset last_size;
+} FastCopy;
+
+static void
+fast_copy_progress (goffset  current_num_bytes,
+                    goffset  total_num_bytes,
+                    gpointer user_data)
+{
+    FastCopy *copy = user_data;
+    goffset step = current_num_bytes - copy->last_size;
+
+    if (step > 0)
+    {
+        g_mutex_lock (&copy->job->fast_mutex);
+        copy->job->fast_bytes += step;
+        g_mutex_unlock (&copy->job->fast_mutex);
+        copy->last_size = current_num_bytes;
+    }
+}
+
+static void
+fast_copy_run (gpointer data,
+               gpointer user_data)
+{
+    FastCopy *copy = data;
+    CopyMoveJob *job = copy->job;
+    CommonJob *common = (CommonJob *) job;
+    g_autoptr (GFile) dest = NULL;
+    g_autoptr (GError) error = NULL;
+    gboolean ok = FALSE;
+    gint64 start = g_get_monotonic_time ();
+
+    if (!job_aborted (common))
+    {
+        dest = get_target_file (copy->src, copy->dest_dir, copy->dest_fs_type, copy->same_fs);
+        ok = g_file_copy (copy->src, dest, copy->flags, common->cancellable,
+                          fast_copy_progress, copy, &error);
+        if (ok)
+        {
+            nautilus_file_changes_queue_file_added (dest);
+            log_copied (job, copy->src, dest, job->destination != NULL ? copy->dest_dir : NULL,
+                        copy->last_size, (g_get_monotonic_time () - start) / (double) G_USEC_PER_SEC);
+        }
+        else if (!IS_IO_ERROR (error, EXISTS))
+        {
+            /* Ours alone (the folder is new): nothing half-written stays. */
+            g_file_delete (dest, NULL, NULL);
+        }
+    }
+
+    g_mutex_lock (&job->fast_mutex);
+    if (ok)
+    {
+        job->fast_files++;
+    }
+    else
+    {
+        /* Not counted yet: the usual way counts it again from zero. */
+        job->fast_bytes -= copy->last_size;
+        if (!job_aborted (common))
+        {
+            g_ptr_array_add (copy->batch->failed, g_object_ref (copy->src));
+        }
+    }
+    copy->batch->pending--;
+    g_cond_broadcast (&job->fast_cond);
+    g_mutex_unlock (&job->fast_mutex);
+
+    g_object_unref (copy->src);
+    g_object_unref (copy->dest_dir);
+    g_free (copy->dest_fs_type);
+    g_free (copy);
+}
+
+/* What the threads did since last time, into the job's totals. Call from
+ * the job's own thread. */
+static void
+fast_copy_merge (CopyMoveJob  *job,
+                 TransferInfo *transfer_info)
+{
+    g_mutex_lock (&job->fast_mutex);
+    transfer_info->num_files += job->fast_files;
+    transfer_info->num_bytes += job->fast_bytes;
+    job->fast_files = 0;
+    job->fast_bytes = 0;
+    g_mutex_unlock (&job->fast_mutex);
+}
+
+static void
+fast_copy_wait (CopyMoveJob  *job,
+                FastBatch    *batch,
+                SourceInfo   *source_info,
+                TransferInfo *transfer_info)
+{
+    g_mutex_lock (&job->fast_mutex);
+    while (batch->pending > 0)
+    {
+        g_cond_wait_until (&job->fast_cond, &job->fast_mutex,
+                           g_get_monotonic_time () + 100 * G_TIME_SPAN_MILLISECOND);
+        g_mutex_unlock (&job->fast_mutex);
+        fast_copy_merge (job, transfer_info);
+        report_copy_progress (job, source_info, transfer_info);
+        g_mutex_lock (&job->fast_mutex);
+    }
+    g_mutex_unlock (&job->fast_mutex);
+    fast_copy_merge (job, transfer_info);
+}
+
 static gboolean
 copy_move_directory (CopyMoveJob   *copy_job,
                      GFile         *src,
@@ -4311,12 +4511,29 @@ copy_move_directory (CopyMoveJob   *copy_job,
 
     skip_error = should_skip_readdir_error (job, src);
 
+    /* A new local folder: its plain files go to the threads. */
+    gboolean fast = create_dest && !copy_job->is_move && copy_job->target_name == NULL &&
+                    g_file_has_uri_scheme (src, "file") && g_file_has_uri_scheme (*dest, "file");
+    FastBatch batch = { 0, NULL };
+    g_autoptr (GPtrArray) fast_failed = NULL;
+
+    if (fast)
+    {
+        fast_failed = g_ptr_array_new_with_free_func (g_object_unref);
+        batch.failed = fast_failed;
+        if (copy_job->fast_pool == NULL)
+        {
+            copy_job->fast_pool = g_thread_pool_new (fast_copy_run, NULL, FAST_COPY_THREADS, FALSE, NULL);
+        }
+    }
+
     while (TRUE)
     {
         g_autoptr (GError) error = NULL;
 
         enumerator = g_file_enumerate_children (src,
-                                                G_FILE_ATTRIBUTE_STANDARD_NAME,
+                                                G_FILE_ATTRIBUTE_STANDARD_NAME ","
+                                                G_FILE_ATTRIBUTE_STANDARD_TYPE,
                                                 G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
                                                 job->cancellable,
                                                 &error);
@@ -4327,6 +4544,28 @@ copy_move_directory (CopyMoveJob   *copy_job,
             {
                 src_file = g_file_get_child (src,
                                              g_file_info_get_name (info));
+                if (fast && copy_job->fast_pool != NULL &&
+                    g_file_info_get_file_type (info) == G_FILE_TYPE_REGULAR &&
+                    !should_skip_file (job, src_file))
+                {
+                    FastCopy *copy = g_new0 (FastCopy, 1);
+
+                    copy->job = copy_job;
+                    copy->batch = &batch;
+                    copy->src = g_object_ref (src_file);
+                    copy->dest_dir = g_object_ref (*dest);
+                    copy->dest_fs_type = g_strdup (dest_fs_type);
+                    copy->same_fs = same_fs;
+                    copy->flags = G_FILE_COPY_NOFOLLOW_SYMLINKS |
+                                  (reset_perms ? G_FILE_COPY_TARGET_DEFAULT_PERMS : 0);
+                    g_mutex_lock (&copy_job->fast_mutex);
+                    batch.pending++;
+                    g_mutex_unlock (&copy_job->fast_mutex);
+                    g_thread_pool_push (copy_job->fast_pool, copy, NULL);
+                    g_object_unref (src_file);
+                    g_object_unref (info);
+                    continue;
+                }
                 local_skipped_file = !copy_move_file (copy_job, src_file, *dest, same_fs, FALSE,
                                                       NULL,
                                                       &dest_fs_type, source_info, transfer_info,
@@ -4343,6 +4582,27 @@ copy_move_directory (CopyMoveJob   *copy_job,
             }
             g_file_enumerator_close (enumerator, job->cancellable, NULL);
             g_object_unref (enumerator);
+
+            if (fast)
+            {
+                /* All of this folder's files in before it is finished; what
+                 * the threads couldn't do, the usual way (with its dialogs). */
+                fast_copy_wait (copy_job, &batch, source_info, transfer_info);
+                for (guint i = 0; i < batch.failed->len && !job_aborted (job); i++)
+                {
+                    GFile *failed = g_ptr_array_index (batch.failed, i);
+
+                    if (!copy_move_file (copy_job, failed, *dest, same_fs, FALSE, NULL,
+                                         &dest_fs_type, source_info, transfer_info,
+                                         NULL, FALSE, reset_perms))
+                    {
+                        local_skipped_file = TRUE;
+                        source_info_remove_file_from_count (failed, job, source_info);
+                        report_copy_progress (copy_job, source_info, transfer_info);
+                    }
+                }
+                g_ptr_array_set_size (batch.failed, 0);
+            }
 
             if (error != NULL && !IS_IO_ERROR (error, CANCELLED))
             {
@@ -4851,6 +5111,9 @@ copy_move_file (CopyMoveJob   *copy_job,
         pdata.source_info = source_info;
         pdata.transfer_info = transfer_info;
         gint64 log_start = g_get_monotonic_time ();
+        /* What is being done right now: worth naming when it takes a while,
+         * not 20 000 times a second. */
+        if (log_start - copy_job->last_log_us > 50 * G_TIME_SPAN_MILLISECOND)
         {
             g_autofree char *log_src = log_name (src, copy_job->files->data);
             g_autofree char *current = g_strdup_printf ("%s '%s'", copy_job->is_move ? "moving" : "copying", log_src);
@@ -4895,25 +5158,8 @@ copy_move_file (CopyMoveJob   *copy_job,
 
         if (res)
         {
-            g_autofree char *log_src = log_name (src, copy_job->files->data);
-            g_autofree char *log_dest = log_name (dest, copy_job->destination != NULL ? dest_dir : NULL);
-            g_autofree char *log_size = g_format_size (pdata.last_size);
-            double log_secs = (g_get_monotonic_time () - log_start) / (double) G_USEC_PER_SEC;
-
-            if (copy_job->destination != NULL)
-            {
-                g_free (log_dest);
-                log_dest = log_name (dest, copy_job->destination);
-            }
-            if (log_secs >= 0.1)
-            {
-                nautilus_progress_info_log (job->progress, "'%s' -> '%s'  %s  %.1f s",
-                                            log_src, log_dest, log_size, log_secs);
-            }
-            else
-            {
-                nautilus_progress_info_log (job->progress, "'%s' -> '%s'  %s", log_src, log_dest, log_size);
-            }
+            log_copied (copy_job, src, dest, copy_job->destination != NULL ? dest_dir : NULL,
+                        pdata.last_size, (g_get_monotonic_time () - log_start) / (double) G_USEC_PER_SEC);
 
             transfer_info->num_files++;
             report_copy_progress (copy_job, source_info, transfer_info);
@@ -5254,6 +5500,12 @@ copy_files (CopyMoveJob  *job,
         }
     }
 
+    if (job->fast_pool != NULL)
+    {
+        /* Every folder waited for its files already: this only ends the threads. */
+        g_thread_pool_free (job->fast_pool, FALSE, TRUE);
+        job->fast_pool = NULL;
+    }
     g_free (dest_fs_type);
 }
 
@@ -5414,6 +5666,8 @@ copy_job_setup (GList                          *files,
     CopyMoveJob *job;
 
     job = op_job_new (CopyMoveJob, parent_window, dbus_data);
+    g_mutex_init (&job->fast_mutex);
+    g_cond_init (&job->fast_cond);
     job->done_callback = done_callback;
     job->done_callback_data = done_callback_data;
     job->files = g_list_copy_deep (files, (GCopyFunc) g_object_ref, NULL);
@@ -6023,6 +6277,8 @@ move_job_setup (GList                          *files,
     CopyMoveJob *job;
 
     job = op_job_new (CopyMoveJob, parent_window, dbus_data);
+    g_mutex_init (&job->fast_mutex);
+    g_cond_init (&job->fast_cond);
     job->is_move = TRUE;
     job->done_callback = done_callback;
     job->done_callback_data = done_callback_data;
@@ -6486,6 +6742,8 @@ nautilus_file_operations_link (GList                          *files,
     CopyMoveJob *job;
 
     job = op_job_new (CopyMoveJob, parent_window, dbus_data);
+    g_mutex_init (&job->fast_mutex);
+    g_cond_init (&job->fast_cond);
     job->done_callback = done_callback;
     job->done_callback_data = done_callback_data;
     job->files = g_list_copy_deep (files, (GCopyFunc) g_object_ref, NULL);
@@ -6523,6 +6781,8 @@ nautilus_file_operations_duplicate (GList                          *files,
     g_autoptr (GFile) parent = NULL;
 
     job = op_job_new (CopyMoveJob, parent_window, dbus_data);
+    g_mutex_init (&job->fast_mutex);
+    g_cond_init (&job->fast_cond);
     job->done_callback = done_callback;
     job->done_callback_data = done_callback_data;
     job->files = g_list_copy_deep (files, (GCopyFunc) g_object_ref, NULL);
