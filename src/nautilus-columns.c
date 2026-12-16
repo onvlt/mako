@@ -32,6 +32,7 @@
 
 #include "nautilus-file.h"
 #include "nautilus-files-view.h"
+#include "nautilus-global-preferences.h"
 #include "nautilus-graph.h"
 #include "nautilus-enums.h"
 #include "nautilus-icon-info.h"
@@ -90,6 +91,7 @@ struct _NautilusColumns
     gboolean flat;
     double wheel_amount;
     gint64 wheel_quiet_until;
+    gint64 density_quiet_until;
 
     /* Column widths. column_width 0: share the width equally. */
     int column_width;
@@ -121,6 +123,8 @@ struct _NautilusColumns
     guint cover_timeout_id;
     guint cover_tick_id;
     GPtrArray *recent_lists;    /* GtkDirectoryList, most recent last */
+    int built_icon_size;        /* the icon size the side columns were made with */
+    GObject *watched_base;      /* weak: the list whose icon size we follow */
 };
 
 #define RECENT_LISTS 8
@@ -310,20 +314,22 @@ setup_row (GtkSignalListItemFactory *factory,
     gtk_widget_add_controller (box, GTK_EVENT_CONTROLLER (click));
 }
 
+/* Fills a row's box for @info at the column's icon size. */
 static void
-bind_row (GtkSignalListItemFactory *factory,
-          GtkListItem              *item,
-          gpointer                  user_data)
+fill_row (Column    *column,
+          GtkWidget *box,
+          GFileInfo *info)
 {
-    GFileInfo *info = gtk_list_item_get_item (item);
-    GtkWidget *box = gtk_list_item_get_child (item);
     GtkWidget *frame = gtk_widget_get_first_child (box);
     GtkWidget *icon = gtk_center_box_get_center_widget (GTK_CENTER_BOX (frame));
     GtkWidget *label = gtk_widget_get_next_sibling (frame);
-
-    Column *column = user_data;
     GIcon *gicon = g_file_info_get_icon (info);
     g_autoptr (GdkPaintable) paintable = NULL;
+
+    /* Kept for resize_columns (): the density changes without rebuilding. */
+    g_object_set_data_full (G_OBJECT (box), "info", g_object_ref (info), g_object_unref);
+    nautilus_image_set_size (NAUTILUS_IMAGE (icon), column->icon_size);
+    gtk_widget_set_size_request (frame, column->icon_size, column->icon_size);
 
     /* The same icons as the files: the theme's, in the folder's color. */
     if (gicon != NULL)
@@ -356,6 +362,37 @@ bind_row (GtkSignalListItemFactory *factory,
         nautilus_image_set_source (NAUTILUS_IMAGE (icon), NULL);
     }
     gtk_label_set_text (GTK_LABEL (label), g_file_info_get_display_name (info));
+}
+
+static void
+bind_row (GtkSignalListItemFactory *factory,
+          GtkListItem              *item,
+          gpointer                  user_data)
+{
+    fill_row (user_data, gtk_list_item_get_child (item), gtk_list_item_get_item (item));
+}
+
+/* A column's rows again at @size, in place: no flicker, nothing scrolls. */
+static void
+resize_column (Column *column,
+               int     size)
+{
+    if (column == NULL || column->icon_size == size)
+    {
+        return;
+    }
+    column->icon_size = size;
+    for (GtkWidget *row = gtk_widget_get_first_child (column->view); row != NULL;
+         row = gtk_widget_get_next_sibling (row))
+    {
+        GtkWidget *box = gtk_widget_get_first_child (row);
+        GFileInfo *info = box != NULL ? g_object_get_data (G_OBJECT (box), "info") : NULL;
+
+        if (info != NULL)
+        {
+            fill_row (column, box, info);
+        }
+    }
 }
 
 /* Shows the item: its folder becomes the middle column, with it selected. */
@@ -500,12 +537,20 @@ list_icon_size (NautilusColumns *self)
 {
     NautilusFilesView *view = self->slot != NULL ? nautilus_window_slot_get_current_view (self->slot) : NULL;
 
-    if (view == NULL)
+    int zoom;
+
+    if (view != NULL && nautilus_files_view_get_view_id (view) == NAUTILUS_VIEW_LIST_ID)
     {
-        return NAUTILUS_LIST_ICON_SIZE_SMALL;
+        zoom = nautilus_list_base_get_zoom_level (nautilus_files_view_get_private_list_base (view));
+    }
+    else
+    {
+        /* No list yet: the size it will open with, not always "small". */
+        zoom = g_settings_get_enum (nautilus_list_view_preferences,
+                                    NAUTILUS_PREFERENCES_LIST_VIEW_DEFAULT_ZOOM_LEVEL);
     }
 
-    switch (nautilus_list_base_get_zoom_level (nautilus_files_view_get_private_list_base (view)))
+    switch (zoom)
     {
         case NAUTILUS_LIST_ZOOM_LEVEL_MEDIUM:
         {
@@ -574,6 +619,7 @@ column_new (NautilusColumns *self,
     g_signal_connect (column->list, "notify::loading", G_CALLBACK (on_loading), column);
 
     column->icon_size = list_icon_size (self);
+    self->built_icon_size = column->icon_size;
     g_signal_connect (factory, "setup", G_CALLBACK (setup_row), column);
     g_signal_connect (factory, "bind", G_CALLBACK (bind_row), column);
     view = gtk_list_view_new (GTK_SELECTION_MODEL (column->selection), factory);
@@ -632,6 +678,30 @@ static Column *
 column_of (GtkWidget *box)
 {
     return g_object_get_data (G_OBJECT (box), "column");
+}
+
+static int list_icon_size (NautilusColumns *self);
+
+/* Every side column, the right one and the cover at the list's icon size. */
+static void
+resize_columns (NautilusColumns *self)
+{
+    int size = list_icon_size (self);
+
+    for (guint i = 0; i < self->parents->len; i++)
+    {
+        resize_column (column_of (g_ptr_array_index (self->parents, i)), size);
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child (self->child_column); child != NULL;
+         child = gtk_widget_get_next_sibling (child))
+    {
+        resize_column (column_of (child), size);
+    }
+    if (self->cover != NULL)
+    {
+        resize_column (column_of (self->cover), size);
+    }
+    self->built_icon_size = size;
 }
 
 static void
@@ -874,6 +944,12 @@ update (gpointer user_data)
 
     gtk_widget_add_css_class (GTK_WIDGET (self), "columns-on");
     gtk_widget_set_visible (self->child_column, TRUE);
+    /* The middle list was zoomed (or made anew at another size): the side
+     * columns follow, so a folder is as big on the left as in the middle. */
+    if (self->built_icon_size != 0 && self->built_icon_size != list_icon_size (self))
+    {
+        resize_columns (self);
+    }
     update_parents (self);
     select_first_item (self);
     update_child (self);
@@ -1042,6 +1118,17 @@ on_view_changed (NautilusColumns *self)
     if (self->slot != NULL && view != NULL)
     {
         nautilus_graph_set_active (self->slot, self->mode == NAUTILUS_COLUMNS_MODE_GRAPH);
+    }
+    if (view != NULL)
+    {
+        GObject *base = G_OBJECT (nautilus_files_view_get_private_list_base (view));
+
+        if (base != NULL && base != self->watched_base)
+        {
+            g_set_weak_pointer (&self->watched_base, base);
+            g_signal_connect_object (base, "notify::icon-size",
+                                     G_CALLBACK (schedule_update), self, G_CONNECT_SWAPPED);
+        }
     }
 
     schedule_update (self);
@@ -1259,7 +1346,62 @@ nautilus_columns_step (NautilusColumns *self,
     }
 }
 
-/* Ctrl+wheel steps through the views; Ctrl+Shift+wheel is left to zoom. */
+/* The next or previous view of Alt+1 to 5, no zoom steps in between. */
+static void
+step_view (NautilusColumns *self,
+           int              direction)
+{
+    guint last = nautilus_graph_enabled () ? NAUTILUS_COLUMNS_MODE_GRAPH : NAUTILUS_COLUMNS_MODE_GRID;
+    guint mode = CLAMP ((int) self->mode + (direction > 0 ? 1 : -1),
+                        NAUTILUS_COLUMNS_MODE_LIST, (int) last);
+
+    if (files_view (self) != NULL && mode != self->mode)
+    {
+        nautilus_columns_set_mode (self, mode);
+    }
+}
+
+/* Ctrl+wheel: the density (spacing and icon size together), a quarter
+ * of the way between two named densities a notch, touchpads smoothly;
+ * it stops on each named one for a moment on the way through. */
+static void
+wheel_density (NautilusColumns          *self,
+               GtkEventControllerScroll *controller,
+               double                    dy)
+{
+    gboolean wheel = gtk_event_controller_scroll_get_unit (controller) == GDK_SCROLL_UNIT_WHEEL;
+    gint64 now = g_get_monotonic_time ();
+    double level = nautilus_density_level ();
+    double next;
+
+    if (now < self->density_quiet_until)
+    {
+        return;
+    }
+    /* Wheel up: roomier and bigger, as zooming in. */
+    next = level + (wheel ? 0.25 * dy : dy / 80.0);
+    for (int preset = 0; preset <= 3; preset++)
+    {
+        if (level != preset && (level - preset) * (next - preset) <= 0)
+        {
+            next = preset;
+            if (!wheel)
+            {
+                self->density_quiet_until = now + 180 * G_TIME_SPAN_MILLISECOND;
+            }
+            break;
+        }
+    }
+    next = CLAMP (round (next * 100) / 100, -3, 6);
+    if (next != level)
+    {
+        g_settings_set_double (nautilus_flier_settings (), "density-level", next);
+    }
+}
+
+/* Alt+wheel steps through the views in the order of Alt+1 to 5 (list,
+ * tree, columns, grid, graph when on); Ctrl+wheel is the density, which
+ * sizes the icons as zooming did. Ctrl+Shift+wheel is left to zoom. */
 static gboolean
 on_wheel (GtkEventControllerScroll *controller,
           double                    dx,
@@ -1267,12 +1409,31 @@ on_wheel (GtkEventControllerScroll *controller,
           NautilusColumns          *self)
 {
     GdkModifierType state = gtk_event_controller_get_current_event_state (GTK_EVENT_CONTROLLER (controller));
+    GdkModifierType mods = state & gtk_accelerator_get_default_mod_mask ();
     double threshold;
     gint64 now;
 
-    if ((state & gtk_accelerator_get_default_mod_mask ()) != GDK_CONTROL_MASK || files_view (self) == NULL)
+    if (files_view (self) == NULL)
     {
         return GDK_EVENT_PROPAGATE;
+    }
+    if (mods == GDK_CONTROL_MASK)
+    {
+        /* Some systems turn a wheel sideways with a modifier held. */
+        wheel_density (self, controller, dy != 0 ? dy : dx);
+        return GDK_EVENT_STOP;
+    }
+    if (mods != GDK_ALT_MASK)
+    {
+        return GDK_EVENT_PROPAGATE;
+    }
+    if (dy == 0)
+    {
+        dy = dx;
+    }
+    if (dy == 0)
+    {
+        return GDK_EVENT_STOP;
     }
 
     /* A notch is 1; touchpads send pixels. */
@@ -1286,8 +1447,8 @@ on_wheel (GtkEventControllerScroll *controller,
     self->wheel_amount += dy;
     if (ABS (self->wheel_amount) >= threshold)
     {
-        /* Wheel up: the next view, as in Alt+1 to 4. */
-        nautilus_columns_step (self, self->wheel_amount < 0 ? 1 : -1);
+        /* Wheel up: the next view, as in Alt+1 to 5. */
+        step_view (self, self->wheel_amount < 0 ? 1 : -1);
         self->wheel_amount = 0;
         /* One step per notch, also for smoothed and fast wheels. */
         self->wheel_quiet_until = now + 220 * G_TIME_SPAN_MILLISECOND;
@@ -1843,16 +2004,13 @@ on_columns_width_changed (NautilusColumns *self)
     gtk_widget_queue_allocate (GTK_WIDGET (self));
 }
 
-/* "extra-dense" draws the icons smaller: build the columns again. */
+/* The density changed the icon size: resize the columns' rows in place.
+ * Rebuilding them (as before) flickered and slid the strip so that only
+ * the last column showed. */
 static void
 on_density_changed (NautilusColumns *self)
 {
-    clear_parents (self, 0);
-    g_clear_object (&self->shown_location);
-    g_clear_object (&self->child_item);
-    g_clear_object (&self->child_shown);
-    clear_box (self->child_column);
-    schedule_update (self);
+    resize_columns (self);
 }
 
 static void
@@ -1917,7 +2075,7 @@ nautilus_columns_init (NautilusColumns *self)
     self->column_width = g_settings_get_int (nautilus_flier_settings (), "columns-width");
     g_signal_connect_object (nautilus_flier_settings (), "changed::columns-width",
                              G_CALLBACK (on_columns_width_changed), self, G_CONNECT_SWAPPED);
-    g_signal_connect_object (nautilus_flier_settings (), "changed::density",
+    g_signal_connect_object (nautilus_labels_get (), "density-icons-changed",
                              G_CALLBACK (on_density_changed), self, G_CONNECT_SWAPPED);
 
     controller = gtk_event_controller_key_new ();
@@ -1925,7 +2083,7 @@ nautilus_columns_init (NautilusColumns *self)
     g_signal_connect (controller, "key-pressed", G_CALLBACK (on_key_pressed), self);
     gtk_widget_add_controller (GTK_WIDGET (self), controller);
 
-    controller = gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    controller = gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
     gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
     g_signal_connect (controller, "scroll", G_CALLBACK (on_wheel), self);
     g_signal_connect_swapped (controller, "scroll-end", G_CALLBACK (on_wheel_end), self);
@@ -1975,6 +2133,7 @@ nautilus_columns_dispose (GObject *object)
     g_clear_handle_id (&self->update_id, g_source_remove);
     remove_cover (self);
     g_clear_weak_pointer (&self->slot);
+    g_clear_weak_pointer (&self->watched_base);
     g_clear_object (&self->shown_location);
     g_clear_object (&self->child_shown);
     g_clear_object (&self->child_item);

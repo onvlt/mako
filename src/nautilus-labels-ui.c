@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <math.h>
 #include "nautilus-labels-ui.h"
 
 #include <glib/gi18n.h>
@@ -990,6 +991,126 @@ on_manage_tags (AdwActionRow *row)
 /* Mako's pages of Preferences: Appearance, Sidebar and Organize; the
  * startup and copying settings go on @general, the shortcut hints on
  * @shortcuts. */
+/* ------------------------------------------------------------ Density slider */
+
+#define DENSITY_SNAP 0.22
+
+static void
+update_density_label (GtkLabel *label)
+{
+    double level = nautilus_density_level ();
+    static const char *names[] = { N_("Comfortable"), N_("Compact"), N_("Dense"), N_("Extra Dense") };
+    const char *name;
+    g_autofree char *text = NULL;
+
+    if (level < -0.05)
+    {
+        name = _("Spacious");
+    }
+    else if (level > 3.05)
+    {
+        name = _("Ultra Dense");
+    }
+    else
+    {
+        name = _(names[CLAMP ((int) round (level), 0, 3)]);
+    }
+    /* How big the icons are against GNOME Files' own. */
+    text = g_strdup_printf ("%s · %u%%", name, (nautilus_density_icon_size (48) * 100 + 24) / 48);
+    gtk_label_set_text (label, text);
+}
+
+/* Steps of 0.05, and onto a named density when close to it. */
+static gboolean
+on_density_change_value (GtkRange      *range,
+                         GtkScrollType  scroll,
+                         double         value,
+                         gpointer       user_data)
+{
+    double preset = CLAMP (round (value), 0, 3);
+
+    if (fabs (value - preset) < DENSITY_SNAP)
+    {
+        value = preset;
+    }
+    else
+    {
+        value = round (value * 20) / 20;
+    }
+    value = CLAMP (value, -3, 6);
+    if (value != gtk_range_get_value (range))
+    {
+        gtk_range_set_value (range, value);
+    }
+    return TRUE;
+}
+
+/* Double click: back to the nearest named density. */
+static void
+on_density_pressed (GtkGestureClick *gesture,
+                    int              n_press,
+                    double           x,
+                    double           y,
+                    GtkRange        *range)
+{
+    if (n_press == 2)
+    {
+        gtk_range_set_value (range, CLAMP (round (gtk_range_get_value (range)), 0, 3));
+    }
+}
+
+GtkWidget *
+nautilus_density_slider_new (gboolean with_title)
+{
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+    GtkWidget *header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *value = gtk_label_new (NULL);
+    GtkAdjustment *adjustment = gtk_adjustment_new (0, -3, 6, 0.25, 1, 0);
+    GtkWidget *scale = gtk_scale_new (GTK_ORIENTATION_HORIZONTAL, adjustment);
+    GtkGesture *click = gtk_gesture_click_new ();
+
+    gtk_widget_add_css_class (box, "density-slider");
+    if (with_title)
+    {
+        GtkWidget *title = gtk_label_new (_("Density"));
+
+        gtk_widget_add_css_class (title, "heading");
+        gtk_label_set_xalign (GTK_LABEL (title), 0);
+        gtk_widget_set_hexpand (title, TRUE);
+        gtk_box_append (GTK_BOX (header), title);
+    }
+    else
+    {
+        gtk_widget_set_hexpand (value, TRUE);
+    }
+    gtk_widget_add_css_class (value, "dim-label");
+    gtk_widget_add_css_class (value, "numeric");
+    gtk_label_set_xalign (GTK_LABEL (value), with_title ? 1 : 0);
+    gtk_box_append (GTK_BOX (header), value);
+    gtk_box_append (GTK_BOX (box), header);
+
+    gtk_scale_set_draw_value (GTK_SCALE (scale), FALSE);
+    gtk_range_set_round_digits (GTK_RANGE (scale), 2);
+    gtk_widget_set_hexpand (scale, TRUE);
+    gtk_widget_set_size_request (scale, 220, -1);
+    gtk_widget_set_tooltip_text (scale, _("Roomier ← → Denser (also Ctrl+wheel over the files). The marks are Comfortable, Compact, Dense and Extra Dense; double-click to go to the nearest."));
+    for (int i = 0; i <= 3; i++)
+    {
+        gtk_scale_add_mark (GTK_SCALE (scale), i, GTK_POS_BOTTOM, NULL);
+    }
+    g_settings_bind (nautilus_flier_settings (), "density-level", adjustment, "value", G_SETTINGS_BIND_DEFAULT);
+    g_signal_connect (scale, "change-value", G_CALLBACK (on_density_change_value), NULL);
+    g_signal_connect (click, "pressed", G_CALLBACK (on_density_pressed), scale);
+    gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER (click), GTK_PHASE_CAPTURE);
+    gtk_widget_add_controller (scale, GTK_EVENT_CONTROLLER (click));
+    gtk_box_append (GTK_BOX (box), scale);
+
+    update_density_label (GTK_LABEL (value));
+    g_signal_connect_object (nautilus_flier_settings (), "changed::density-level",
+                             G_CALLBACK (update_density_label), value, G_CONNECT_SWAPPED);
+    return box;
+}
+
 void
 nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
                                        AdwPreferencesPage   *general,
@@ -1056,6 +1177,10 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
                                switch_row_new (_("_LocalSend"),
                                                _("Send files to phones and computers nearby, without cloud or cable. The other device needs the free LocalSend app (localsend.org)."),
                                                "localsend"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("_Google Drive"),
+                                               _("Keep your Drive in the folder Google Drive, synced both ways, with online-only folders to save space. Turning it on asks you to sign in to Google in the browser. Needs rclone (rclone.org)."),
+                                               "gdrive"));
     adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
 
     g_action_map_add_action (G_ACTION_MAP (actions), scheme_action);
@@ -1097,47 +1222,21 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
 
     /* Density */
     {
-        static const struct
-        {
-            const char *nick;
-            const char *title;
-            const char *subtitle;
-        } densities[] =
-        {
-            { "comfortable", N_("_Comfortable"), N_("As in GNOME Files") },
-            { "compact", N_("C_ompact"), N_("Less room around rows and items, smaller icons") },
-            { "dense", N_("_Dense"), N_("Rows close together, smaller icons") },
-            { "extra-dense", N_("_Extra Dense"), N_("As many rows as fit, the smallest icons") },
-        };
-        GtkWidget *first = NULL;
+        GtkWidget *slider;
 
         group = adw_preferences_group_new ();
         adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Density"));
         adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (group),
-                                               _("The list, grid and columns. The sidebar has its own, under Sidebar."));
-        for (guint i = 0; i < G_N_ELEMENTS (densities); i++)
-        {
-            GtkWidget *check = gtk_check_button_new ();
-            g_autofree char *action = g_strdup_printf ("flier.density('%s')", densities[i].nick);
-
-            row = adw_action_row_new ();
-            adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), _(densities[i].title));
-            adw_preferences_row_set_use_underline (ADW_PREFERENCES_ROW (row), TRUE);
-            adw_action_row_set_subtitle (ADW_ACTION_ROW (row), _(densities[i].subtitle));
-            gtk_widget_set_valign (check, GTK_ALIGN_CENTER);
-            gtk_actionable_set_detailed_action_name (GTK_ACTIONABLE (check), action);
-            if (first != NULL)
-            {
-                gtk_check_button_set_group (GTK_CHECK_BUTTON (check), GTK_CHECK_BUTTON (first));
-            }
-            else
-            {
-                first = check;
-            }
-            adw_action_row_add_prefix (ADW_ACTION_ROW (row), check);
-            adw_action_row_set_activatable_widget (ADW_ACTION_ROW (row), check);
-            adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), row);
-        }
+                                               _("How much room rows and items get in the list, grid and columns, and how big their icons are. The marks are Comfortable (as in GNOME Files), Compact, Dense and Extra Dense. The sidebar has its own, under Sidebar."));
+        row = adw_preferences_row_new ();
+        gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), FALSE);
+        slider = nautilus_density_slider_new (FALSE);
+        gtk_widget_set_margin_start (slider, 12);
+        gtk_widget_set_margin_end (slider, 12);
+        gtk_widget_set_margin_top (slider, 10);
+        gtk_widget_set_margin_bottom (slider, 6);
+        gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), slider);
+        adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), row);
         adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
                                    switch_row_new (_("_Selection Status"),
                                                    _("What is selected, at the bottom right of each panel"),
@@ -1267,6 +1366,10 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
     adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Sidebar"));
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), sidebar_density_row);
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
+                               switch_row_new (_("Show as a _Panel"),
+                                               _("The sidebar a rounded card of its own with a gap around it"),
+                                               "sidebar-panel"));
+    adw_preferences_group_add (ADW_PREFERENCES_GROUP (group),
                                switch_row_new (_("Sidebar _Groups"),
                                                _("Bookmarks, Places, Storage, Recent and Tags as groups that fold away"),
                                                "sidebar-groups"));
@@ -1302,7 +1405,8 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
             { N_("Home"), "home" }, { N_("Recent Files"), "recent" }, { N_("Starred"), "starred" },
             { N_("Downloads"), "downloads" }, { N_("Documents"), "documents" },
             { N_("Pictures"), "pictures" }, { N_("Videos"), "videos" }, { N_("Music"), "music" },
-            { N_("Network"), "network" }, { N_("LocalSend"), "localsend" }, { N_("Trash"), "trash" },
+            { N_("Network"), "network" }, { N_("LocalSend"), "localsend" }, { N_("Google Drive"), "gdrive" },
+            { N_("Trash"), "trash" },
         };
 
         for (guint i = 0; i < G_N_ELEMENTS (places); i++)

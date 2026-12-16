@@ -2586,7 +2586,7 @@ action_flier_capture (GSimpleAction *action,
     }
     else if (g_str_has_prefix (command, "go:") && window->active_slot != NULL)
     {
-        g_autoptr (GFile) location = g_file_new_for_path (command + 3);
+        g_autoptr (GFile) location = g_file_new_for_commandline_arg (command + 3);
 
         nautilus_window_slot_open_location_full (window->active_slot, location, NULL);
     }
@@ -3864,6 +3864,26 @@ apply_framed_panels (NautilusWindow *window)
 
 }
 
+/* The sidebar as a panel: a rounded card of its own with a gap around it
+ * (style.css, window.sidebar-panel). */
+static void
+apply_sidebar_panel (NautilusWindow *window)
+{
+    gboolean panel = g_settings_get_boolean (nautilus_flier_settings (), "sidebar-panel");
+
+    if (panel)
+    {
+        gtk_widget_add_css_class (GTK_WIDGET (window), "sidebar-panel");
+    }
+    else
+    {
+        gtk_widget_remove_css_class (GTK_WIDGET (window), "sidebar-panel");
+    }
+    /* The rows scroll inside the rounded corners. */
+    gtk_widget_set_overflow (GTK_WIDGET (window->places_sidebar),
+                             panel ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
+}
+
 /* The sidebar and inspector buttons, unless turned off; a narrow window
  * keeps the sidebar's, the only way to its folded-away sidebar by mouse. */
 static gboolean
@@ -4386,7 +4406,11 @@ nautilus_window_init (NautilusWindow *window)
                              G_CALLBACK (panel_buttons_later), window, G_CONNECT_SWAPPED);
     apply_panel_buttons (window);
 
+    nautilus_density_install_css ();
     update_density (window);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-panel",
+                             G_CALLBACK (apply_sidebar_panel), window, G_CONNECT_SWAPPED);
+    apply_sidebar_panel (window);
     g_signal_connect_object (nautilus_flier_settings (), "changed::density",
                              G_CALLBACK (update_density), window, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-density",

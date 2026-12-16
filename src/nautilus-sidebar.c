@@ -34,6 +34,8 @@
 #include "nautilus-global-preferences.h"
 #include "nautilus-labels.h"
 #include "nautilus-labels-ui.h"
+#include "nautilus-group-directory.h"
+#include "nautilus-gdrive.h"
 #include "nautilus-localsend.h"
 #include "nautilus-properties.h"
 #include "nautilus-scheme.h"
@@ -113,6 +115,7 @@ struct _NautilusSidebar
     GtkWidget *new_bookmark_row;
     GtkWidget *stepped_row;     /* weak: where Ctrl+Up/Down last went */
     GtkWidget *color_row;       /* weak: the row a color menu is for */
+    gboolean group_icon_pressed; /* the press on a group header was on its icon */
 
     NautilusBookmarkList *bookmark_list;
 
@@ -135,6 +138,7 @@ struct _NautilusSidebar
 
     GtkWidget *trash_row;
     gboolean show_trash;
+    GtkWidget *gdrive_row;
 
     /* DND */
     gboolean dragging_over;
@@ -1341,6 +1345,16 @@ add_flier_rows (NautilusSidebar *sidebar)
                                            NULL, 0, NULL);
 
             gtk_widget_add_css_class (header, "sidebar-group-header");
+            if (section != NAUTILUS_SIDEBAR_SECTION_TAGS)
+            {
+                /* The icon opens the group as a folder (mako-group://ID/). */
+                GtkWidget *icon_widget = nautilus_sidebar_row_get_start_icon_widget (NAUTILUS_SIDEBAR_ROW (header));
+                g_autofree char *tooltip = g_strdup_printf (_("Show %s as Folder"), group_title (section));
+
+                gtk_widget_add_css_class (icon_widget, "sidebar-group-open");
+                gtk_widget_set_tooltip_text (icon_widget, tooltip);
+                gtk_widget_set_cursor_from_name (icon_widget, "pointer");
+            }
             if (!titles_on ())
             {
                 /* A gap between groups: no title, nothing to click. */
@@ -1580,6 +1594,19 @@ typedef struct
 } BookmarkQueryClosure;
 
 static void
+update_gdrive_row (NautilusSidebar *sidebar)
+{
+    if (sidebar->gdrive_row != NULL)
+    {
+        g_autoptr (GIcon) icon = nautilus_gdrive_get_state_icon ();
+        g_autofree char *tooltip = nautilus_gdrive_get_state_tooltip ();
+
+        nautilus_sidebar_row_set_start_icon (NAUTILUS_SIDEBAR_ROW (sidebar->gdrive_row), icon);
+        g_object_set (sidebar->gdrive_row, "tooltip", tooltip, NULL);
+    }
+}
+
+static void
 update_trash_icon (NautilusSidebar *sidebar)
 {
     if (sidebar->trash_row)
@@ -1680,6 +1707,66 @@ on_account_updated (GObject    *object,
 }
 
 #endif
+
+/* Tells the group folders (mako-group://ID/) what each group holds now:
+ * the places of its rows, in the sidebar's order. */
+static void
+publish_groups (NautilusSidebar *sidebar)
+{
+    GPtrArray *uris[NAUTILUS_SIDEBAR_N_SECTION_TYPES] = { NULL };
+
+    for (GtkWidget *child = gtk_widget_get_first_child (sidebar->list_box); child != NULL;
+         child = gtk_widget_get_next_sibling (child))
+    {
+        NautilusSidebarSectionType section;
+        NautilusSidebarRowType place_type;
+        g_autofree char *uri = NULL;
+        g_autofree char *scheme = NULL;
+
+        if (!NAUTILUS_IS_SIDEBAR_ROW (child))
+        {
+            continue;
+        }
+        g_object_get (child, "section-type", &section, "place-type", &place_type, "uri", &uri, NULL);
+        if (uri == NULL || section >= NAUTILUS_SIDEBAR_N_SECTION_TYPES ||
+            place_type == NAUTILUS_SIDEBAR_ROW_GROUP_HEADER || place_type == NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK)
+        {
+            continue;
+        }
+        /* Only real folders: not Starred, Trash, Network, LocalSend and the like. */
+        scheme = g_uri_parse_scheme (uri);
+        if (scheme == NULL || nautilus_scheme_is_internal (scheme) || g_str_equal (scheme, "localsend"))
+        {
+            continue;
+        }
+        if (uris[section] == NULL)
+        {
+            uris[section] = g_ptr_array_new_with_free_func (g_free);
+        }
+        if (!g_ptr_array_find_with_equal_func (uris[section], uri, g_str_equal, NULL))
+        {
+            g_ptr_array_add (uris[section], g_steal_pointer (&uri));
+        }
+    }
+
+    for (guint g = 0; g < G_N_ELEMENTS (all_groups); g++)
+    {
+        NautilusSidebarSectionType section = all_groups[g];
+        g_autoptr (GPtrArray) none = g_ptr_array_new ();
+
+        if (section == NAUTILUS_SIDEBAR_SECTION_TAGS)
+        {
+            continue;
+        }
+        nautilus_group_directory_publish (group_id (section), group_title (section), group_icon (section),
+                                          uris[section] != NULL ? uris[section] : none);
+    }
+
+    for (int i = 0; i < NAUTILUS_SIDEBAR_N_SECTION_TYPES; i++)
+    {
+        g_clear_pointer (&uris[i], g_ptr_array_unref);
+    }
+}
 
 static void
 update_places (NautilusSidebar *sidebar)
@@ -1836,6 +1923,25 @@ update_places (NautilusSidebar *sidebar)
                    _("LocalSend"), start_icon, NULL, NAUTILUS_LOCALSEND_URI,
                    NULL, NULL, NULL, NULL, 0,
                    _("Send files to phones and computers nearby"));
+        g_object_unref (start_icon);
+    }
+
+    /* Google Drive: the synced folder, its icon showing the sync */
+    if (!place_hidden ("gdrive") && nautilus_gdrive_enabled ())
+    {
+        g_autoptr (GFile) folder = nautilus_gdrive_get_folder ();
+        g_autofree char *folder_uri = g_file_get_uri (folder);
+        g_autofree char *tooltip = nautilus_gdrive_get_state_tooltip ();
+
+        start_icon = nautilus_gdrive_get_state_icon ();
+        g_clear_weak_pointer (&sidebar->gdrive_row);
+        sidebar->gdrive_row = add_place (sidebar, NAUTILUS_SIDEBAR_ROW_BUILT_IN,
+                                         NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS,
+                                         _("Google Drive"), start_icon, NULL, folder_uri,
+                                         NULL, NULL, NULL, NULL, 0,
+                                         tooltip);
+        g_object_add_weak_pointer (G_OBJECT (sidebar->gdrive_row),
+                                   (gpointer *) &sidebar->gdrive_row);
         g_object_unref (start_icon);
     }
 
@@ -2206,6 +2312,7 @@ update_places (NautilusSidebar *sidebar)
 
     add_flier_rows (sidebar);
     update_row_colors (sidebar);
+    publish_groups (sidebar);
 
     /* restore original selection */
     if (original_uri)
@@ -4247,6 +4354,13 @@ create_row_popover (NautilusSidebar    *sidebar,
     g_menu_append_section (menu, NULL, G_MENU_MODEL (section));
     g_object_unref (section);
 
+    if (file != NULL && nautilus_gdrive_is_root (file))
+    {
+        g_autoptr (GMenuModel) gdrive = nautilus_gdrive_place_menu ();
+
+        g_menu_append_section (menu, NULL, gdrive);
+    }
+
     section = g_menu_new ();
 
     item = g_menu_item_new (_("_Remove from Bookmarks"), "row.remove");
@@ -4476,6 +4590,17 @@ on_row_activated (GtkListBox    *list_box,
     g_object_get (row, "place-type", &place_type, "section-type", &section, NULL);
     if (place_type == NAUTILUS_SIDEBAR_ROW_GROUP_HEADER)
     {
+        NautilusSidebar *sidebar = NAUTILUS_PLACES_SIDEBAR (user_data);
+
+        if (sidebar->group_icon_pressed && group_id (section) != NULL &&
+            section != NAUTILUS_SIDEBAR_SECTION_TAGS)
+        {
+            g_autoptr (GFile) location = nautilus_group_directory_location_for (group_id (section));
+
+            sidebar->group_icon_pressed = FALSE;
+            call_open_location (sidebar, location, NULL, NAUTILUS_OPEN_FLAG_NORMAL);
+            return;
+        }
         toggle_group (section);
         return;
     }
@@ -4503,6 +4628,19 @@ on_row_pressed (GtkGestureClick    *gesture,
                   "sidebar", &sidebar,
                   "section_type", &section_type,
                   NULL);
+
+    /* On a group header: was it its icon? Then activating opens the group
+     * as a folder instead of folding it. */
+    {
+        NautilusSidebarRowType place_type;
+        GtkWidget *icon = nautilus_sidebar_row_get_start_icon_widget (row);
+        GtkWidget *hit = gtk_widget_pick (GTK_WIDGET (row), x, y, GTK_PICK_DEFAULT);
+
+        g_object_get (row, "place-type", &place_type, NULL);
+        sidebar->group_icon_pressed = place_type == NAUTILUS_SIDEBAR_ROW_GROUP_HEADER &&
+                                      gtk_gesture_single_get_current_button (GTK_GESTURE_SINGLE (gesture)) == 1 &&
+                                      hit != NULL && (hit == icon || gtk_widget_is_ancestor (hit, icon));
+    }
 
     if (section_type == NAUTILUS_SIDEBAR_SECTION_BOOKMARKS)
     {
@@ -4960,6 +5098,10 @@ nautilus_sidebar_init (NautilusSidebar *sidebar)
                              G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::localsend",
                              G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::gdrive",
+                             G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_gdrive_get (), "changed",
+                             G_CALLBACK (update_gdrive_row), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-groups",
                              G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-titles",
@@ -5173,6 +5315,7 @@ nautilus_sidebar_dispose (GObject *object)
                                       (gpointer *) &sidebar->trash_row);
         sidebar->trash_row = NULL;
     }
+    g_clear_weak_pointer (&sidebar->gdrive_row);
 
     if (sidebar->volume_monitor != NULL)
     {

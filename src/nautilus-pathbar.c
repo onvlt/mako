@@ -23,6 +23,7 @@
 #include <gio/gio.h>
 
 #include "nautilus-pathbar.h"
+#include "nautilus-group-directory.h"
 #include "nautilus-properties.h"
 
 #include "nautilus-dnd.h"
@@ -55,6 +56,7 @@ typedef enum
     ADMIN_ROOT_BUTTON,
     HOME_BUTTON,
     STARRED_BUTTON,
+    GROUP_BUTTON,
     RECENT_BUTTON,
     MOUNT_BUTTON,
     TRASH_BUTTON,
@@ -950,6 +952,13 @@ get_gicon (ButtonData *button_data)
             return g_themed_icon_new ("starred-symbolic");
         }
 
+        case GROUP_BUTTON:
+        {
+            const char *icon = nautilus_group_directory_icon_for (button_data->path);
+
+            return g_themed_icon_new (icon != NULL ? icon : "folder-symbolic");
+        }
+
         case RECENT_BUTTON:
         {
             return g_themed_icon_new ("document-open-recent-symbolic");
@@ -1067,6 +1076,11 @@ setup_button_type (ButtonData      *button_data,
     else if (g_file_has_uri_scheme (location, SCHEME_STARRED))
     {
         button_data->type = STARRED_BUTTON;
+        button_data->is_root = TRUE;
+    }
+    else if (nautilus_group_directory_is_location (location))
+    {
+        button_data->type = GROUP_BUTTON;
         button_data->is_root = TRUE;
     }
     else if ((mount = nautilus_get_mounted_mount_for_root (location)) != NULL)
@@ -1238,6 +1252,7 @@ make_button_data (NautilusPathBar *self,
         case TRASH_BUTTON:
         case RECENT_BUTTON:
         case STARRED_BUTTON:
+        case GROUP_BUTTON:
         case NETWORK_BUTTON:
         case COMPUTER_BUTTON:
         case BURN_BUTTON:

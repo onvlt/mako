@@ -353,7 +353,34 @@ content_size (NautilusQlCanvas *self,
         }
         else
         {
-            *width = *height = PICTURE;
+            /* While it loads: the picture's own shape, so the thumbnail
+             * standing in for it shows as big as the picture will, not
+             * small first and then bigger. The size from the file's
+             * header if known, turned the thumbnail's way (that one has
+             * the orientation applied); else the thumbnail's. */
+            int thumb_w, thumb_h;
+
+            gtk_widget_measure (item->image, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &thumb_w, NULL, NULL);
+            gtk_widget_measure (item->image, GTK_ORIENTATION_VERTICAL, -1, NULL, &thumb_h, NULL, NULL);
+            thumb_w = MAX (thumb_w, 1);
+            thumb_h = MAX (thumb_h, 1);
+            if (item->is_picture && item->width > 0 && item->height > 0)
+            {
+                gboolean turned = thumb_w != thumb_h &&
+                                  (thumb_w > thumb_h) != (item->width > item->height);
+
+                *width = (turned ? item->height : item->width) / (double) scale;
+                *height = (turned ? item->width : item->height) / (double) scale;
+            }
+            else if (item->is_picture)
+            {
+                *width = thumb_w;
+                *height = thumb_h;
+            }
+            else
+            {
+                *width = *height = PICTURE;
+            }
         }
         return;
     }
@@ -375,14 +402,14 @@ fit_zoom (NautilusQlCanvas *self)
     double fit;
 
     content_size (self, &cw, &ch);
-    fit = CLAMP (MIN (width / cw, height / ch), 0.02, 2.5);
 
-    /* A picture alone is never blown up past its real size; a thumbnail
-     * standing in for it while it loads is. */
-    if (is_single (self) && get_item (self, 0)->full != NULL)
+    /* A picture alone fills the view, also past its real size (bigger
+     * reads better than sharp), and the same before and after it loads. */
+    if (is_single (self) && get_item (self, 0)->is_picture)
     {
-        fit = MIN (fit, 1.0);
+        return CLAMP (MIN (width / cw, height / ch), 0.02, 64.0);
     }
+    fit = CLAMP (MIN (width / cw, height / ch), 0.02, 2.5);
 
     return fit;
 }
@@ -785,6 +812,8 @@ on_image_loaded (GObject      *source,
         {
             item->width = gly_image_get_width (image);
             item->height = gly_image_get_height (image);
+            /* The thumbnail takes the picture's shape at once. */
+            gtk_widget_queue_allocate (GTK_WIDGET (self));
             if (is_single (self))
             {
                 g_signal_emit (self, signals[PICTURE_LOADED], 0);
@@ -1081,8 +1110,10 @@ nautilus_ql_canvas_snapshot (GtkWidget   *widget,
 
         if (item->full != NULL)
         {
-            /* Smooth when shrunk, crisp pixels when blown up. */
-            GskScalingFilter filter = pic.size.width * gtk_widget_get_scale_factor (widget) >
+            /* Smooth when shrunk or fitted to the view, crisp pixels when
+             * zoomed in past its size. */
+            GskScalingFilter filter = !self->at_fit &&
+                                      pic.size.width * gtk_widget_get_scale_factor (widget) >
                                       gdk_texture_get_width (item->full) * 1.5
                                       ? GSK_SCALING_FILTER_NEAREST
                                       : GSK_SCALING_FILTER_TRILINEAR;

@@ -948,3 +948,11 @@ nautilus_sidebar_row_set_busy (NautilusSidebarRow *row,
 
     gtk_widget_set_visible (row->busy_spinner, is_busy);
 }
+
+GtkWidget *
+nautilus_sidebar_row_get_start_icon_widget (NautilusSidebarRow *self)
+{
+    g_return_val_if_fail (NAUTILUS_IS_SIDEBAR_ROW (self), NULL);
+
+    return self->start_icon_widget;
+}

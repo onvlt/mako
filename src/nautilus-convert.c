@@ -428,6 +428,7 @@ typedef struct
     gulong cancelled_id;
     GCancellable *reading;      /* the output of the program running */
     GtkWidget *parent;          /* weak */
+    NautilusConvertDone done_func; /* called with parent, if it is still there */
 
     GSubprocess *process;
     GDataInputStream *output;
@@ -905,6 +906,10 @@ job_finish (Job *job)
         nautilus_window_show_toast (NAUTILUS_WINDOW (root), adw_toast_new (title));
     }
 
+    if (job->done_func != NULL && job->parent != NULL && job->done > 0)
+    {
+        job->done_func (job->parent);
+    }
     job_free (job);
 }
 
@@ -1020,6 +1025,15 @@ nautilus_convert_run (GList      *files,
                       const char *id,
                       GtkWidget  *parent)
 {
+    nautilus_convert_run_full (files, id, parent, NULL);
+}
+
+void
+nautilus_convert_run_full (GList              *files,
+                           const char         *id,
+                           GtkWidget          *parent,
+                           NautilusConvertDone done)
+{
     const Target *target = find_target (id);
     Job *job;
 
@@ -1036,6 +1050,7 @@ nautilus_convert_run (GList      *files,
     job->last_lines = g_queue_new ();
     job->errors = g_string_new (NULL);
     g_set_weak_pointer (&job->parent, parent);
+    job->done_func = done;
 
     job->info = nautilus_progress_info_new ();
     job->cancellable = g_object_ref (nautilus_progress_info_get_cancellable (job->info));

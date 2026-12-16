@@ -119,6 +119,7 @@ NautilusQueryEditor *nautilus_window_slot_get_query_editor (NautilusWindowSlot *
 NautilusFilesView*  nautilus_window_slot_get_current_view  (NautilusWindowSlot *slot);
 /* The NautilusColumns around the view. */
 GtkWidget*          nautilus_window_slot_get_columns       (NautilusWindowSlot *slot);
+GtkWidget*          nautilus_window_slot_get_bottom_bar    (NautilusWindowSlot *slot);
 
 void nautilus_window_slot_back_or_forward                  (NautilusWindowSlot *slot,
                                                             gboolean            back,

@@ -253,8 +253,12 @@ libnautilus_sources = [
   'nautilus-context-menu.h',
   'nautilus-convert.c',
   'nautilus-convert.h',
+  'nautilus-gdrive.c',
+  'nautilus-gdrive.h',
   'nautilus-localsend.c',
   'nautilus-localsend.h',
+  'qrcodegen.c',
+  'qrcodegen.h',
   'nautilus-epub-preview.h',
   'nautilus-pdf-preview.c',
   'nautilus-pdf-preview.h',
@@ -275,6 +279,8 @@ libnautilus_sources = [
   'nautilus-text-preview.c',
   'nautilus-text-preview.h',
   'nautilus-star-cell.h',
+  'nautilus-group-directory.c',
+  'nautilus-group-directory.h',
   'nautilus-starred-directory.c',
   'nautilus-starred-directory.h',
   'nautilus-tag-manager.c',
@@ -393,4 +399,12 @@ executable(
   ],
   install: true,
   install_dir: get_option('libexecdir')
+)
+
+# The Google Drive sync helper (rclone bisync as a user service).
+install_data(
+  'mako-gdrive.py',
+  rename: 'mako-gdrive',
+  install_dir: get_option('libexecdir'),
+  install_mode: 'rwxr-xr-x',
 )

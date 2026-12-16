@@ -303,6 +303,7 @@ static const struct
     { "convert-submenu", N_("Convert To ▸"), N_("Pictures, videos, sound, documents") },
     { "resize-submenu", N_("Resize Image ▸"), N_("Pictures: small, medium, big") },
     { "rotate-submenu", N_("Rotate ▸"), N_("Pictures and videos, turned in place") },
+    { "gdrive-submenu", N_("Google Drive ▸"), N_("Files in the Google Drive folder") },
     { "templates-submenu", N_("New Document ▸"), N_("When there are templates") },
     { "view.extract-here", NULL, N_("Archives") },
     { "view.extract-to", NULL, N_("Archives") },

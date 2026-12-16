@@ -34,8 +34,13 @@ GSettings      *nautilus_flier_settings          (void);
 
 /* @size, the zoom's icon size, as the density draws it: as it is in
  * "comfortable", one standard size smaller in "compact" and "dense", two
- * in "extra-dense" (not below 16). */
+ * in "extra-dense", in between at levels between those, and bigger or
+ * smaller still past them ("density-level", -3 to 6). Signal
+ * "density-icons-changed" on nautilus_labels_get () says these changed. */
 guint           nautilus_density_icon_size       (guint         size);
+double          nautilus_density_level           (void);
+/* The room around rows and items, from "density-level", for every window. */
+void            nautilus_density_install_css     (void);
 
 /* Ratings and tags. The change shows at once; the files are written to in
  * the background. */

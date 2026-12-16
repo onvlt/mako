@@ -29,6 +29,7 @@
 #include <adwaita.h>
 #include <glib/gi18n.h>
 
+#include "nautilus-convert.h"
 #include "nautilus-file.h"
 #include "nautilus-files-view.h"
 #include "nautilus-image.h"
@@ -67,6 +68,7 @@ struct _NautilusQuickLook
     GtkWidget *stars[5];
     GtkWidget *canvas_buttons;
     GtkWidget *pdf_buttons;
+    GtkWidget *rotate_buttons;
     GtkWidget *open_button;
     GtkStack *stack;
 
@@ -84,7 +86,10 @@ struct _NautilusQuickLook
     GtkWidget *info_image;
     GtkLabel *info_name;
     GtkLabel *info_details;
-    GtkLabel *keys_hint;
+    GtkWidget *keys_bar;       /* the key hints, at the bottom */
+    AdwWrapBox *keys_box;
+    const struct _Hint *hints; /* the ones shown in keys_box */
+    time_t shown_mtime;        /* of the file shown alone, to reload it when it changes */
 
     GtkWidget *comment_row;
     GtkTextView *comment;
@@ -490,44 +495,230 @@ show_info (NautilusQuickLook *self,
 
 /* ------------------------------------------------------------ Showing */
 
-/* The keys that work for what's shown, at the bottom of the card. */
+/* The keys that work for what's shown, in a bar at the bottom of the card:
+ * each key in a chip, then what it does. Several chips for one thing are
+ * separated by spaces in @keys. */
+typedef struct _Hint
+{
+    const char *keys;
+    const char *what;
+} Hint;
+
+static const Hint media_hints[] =
+{
+    { "K", N_("play") }, { "J/L", N_("−5/+5 s") }, { "Shift+A/D ,/.", N_("frame") }, { "M", N_("mute") },
+    { "A/D", N_("previous/next") }, { "Tab", N_("full screen") }, { "Space", N_("close") }, { "H", N_("hide keys") },
+    { NULL, NULL }
+};
+static const Hint selection_hints[] =
+{
+    { "W/S", N_("zoom") }, { "Q", N_("fit") }, { "Z", N_("actual size") }, { "←↑↓→", N_("move") },
+    { "N", N_("names") }, { "T", N_("marks") }, { "Enter", N_("open") }, { "Tab", N_("full screen") },
+    { "Space", N_("close") }, { "H", N_("hide keys") }, { NULL, NULL }
+};
+static const Hint reading_hints[] =
+{
+    { "↑/↓", N_("scroll") }, { "PgUp/PgDn", N_("pages") }, { ",/.", N_("sections") }, { "R", N_("cover") },
+    { "A/D", N_("previous/next") }, { "1–5", N_("rate") }, { "C", N_("comment") }, { "Enter", N_("open") },
+    { "Space", N_("close") }, { "H", N_("hide keys") }, { NULL, NULL }
+};
+static const Hint epub_hints[] =
+{
+    { "R", N_("read") }, { "A/D", N_("previous/next") }, { "1–5", N_("rate") }, { "C", N_("comment") },
+    { "Enter", N_("open") }, { "Tab", N_("full screen") }, { "Space", N_("close") }, { "H", N_("hide keys") },
+    { NULL, NULL }
+};
+static const Hint pdf_hints[] =
+{
+    { "←/→ ↑/↓", N_("pages") }, { "P", N_("two pages") }, { "W/S Ctrl+scroll", N_("zoom") }, { "Q", N_("whole page") },
+    { "Z", N_("actual size") }, { "A/D", N_("previous/next") }, { "1–5", N_("rate") }, { "C", N_("comment") },
+    { "Enter", N_("open") }, { "Space", N_("close") }, { "H", N_("hide keys") }, { NULL, NULL }
+};
+static const Hint picture_hints[] =
+{
+    { "W/S", N_("zoom") }, { "Q", N_("fit") }, { "Z", N_("actual size") }, { "A/D", N_("previous/next") },
+    { "1–5", N_("rate") }, { "C", N_("comment") }, { "Enter", N_("open") }, { "Tab", N_("full screen") },
+    { "Space", N_("close") }, { "H", N_("hide keys") }, { NULL, NULL }
+};
+static const Hint other_hints[] =
+{
+    { "A/D", N_("previous/next") }, { "1–5", N_("rate") }, { "C", N_("comment") }, { "Enter Ctrl+O", N_("open") },
+    { "Tab", N_("full screen") }, { "Space", N_("close") }, { "H", N_("hide keys") }, { NULL, NULL }
+};
+
+static void
+set_hints (NautilusQuickLook *self,
+           const Hint        *hints)
+{
+    if (self->hints == hints)
+    {
+        return;
+    }
+    self->hints = hints;
+    adw_wrap_box_remove_all (self->keys_box);
+
+    for (const Hint *h = hints; h->keys != NULL; h++)
+    {
+        GtkWidget *item = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+        g_auto (GStrv) keys = g_strsplit (h->keys, " ", -1);
+        GtkWidget *what = gtk_label_new (_(h->what));
+
+        for (guint i = 0; keys[i] != NULL; i++)
+        {
+            GtkWidget *chip = gtk_label_new (keys[i]);
+
+            gtk_widget_add_css_class (chip, "quick-look-key");
+            gtk_box_append (GTK_BOX (item), chip);
+        }
+        gtk_box_append (GTK_BOX (item), what);
+        adw_wrap_box_append (self->keys_box, item);
+    }
+}
+
 static void
 update_keys_hint (NautilusQuickLook *self)
 {
     const char *page = gtk_stack_get_visible_child_name (self->stack);
-    const char *text;
+    const Hint *hints;
 
     gtk_widget_set_visible (self->pdf_buttons, g_strcmp0 (page, "pdf") == 0);
 
     if (g_strcmp0 (page, "media") == 0)
     {
-        text = _("K play · J/L −5/+5 s · Shift+A/D or ,/. frame · M mute · A/D previous/next · Tab full screen · Space close");
+        hints = media_hints;
     }
     else if (shown_file (self) == NULL)
     {
-        text = _("W/S zoom · Q fit · Z actual size · arrows move · N names · T marks · Enter open · Tab full screen · Space close");
+        hints = selection_hints;
     }
     else if (g_strcmp0 (page, "epub") == 0 && nautilus_epub_preview_is_reading (self->epub))
     {
-        text = _("↑/↓ scroll · PgUp/PgDn pages · ,/. sections · R cover · A/D previous/next · 1–5 rate · C comment · Enter open · Space close");
+        hints = reading_hints;
     }
     else if (g_strcmp0 (page, "epub") == 0)
     {
-        text = _("R read · A/D previous/next · 1–5 rate · C comment · Enter open · Tab full screen · Space close");
+        hints = epub_hints;
     }
     else if (g_strcmp0 (page, "pdf") == 0)
     {
-        text = _("←/→ ↑/↓ pages · P two pages · W/S or Ctrl+scroll zoom · Q whole page · Z actual size · A/D previous/next · 1–5 rate · C comment · Enter open · Space close");
+        hints = pdf_hints;
     }
     else if (g_strcmp0 (page, "canvas") == 0)
     {
-        text = _("W/S zoom · Q fit · Z actual size · A/D previous/next · 1–5 rate · C comment · Enter open · Tab full screen · Space close");
+        hints = picture_hints;
     }
     else
     {
-        text = _("A/D previous/next · 1–5 rate · C comment · Enter open · Ctrl+O open · Tab full screen · Space close");
+        hints = other_hints;
     }
-    gtk_label_set_text (self->keys_hint, text);
+    set_hints (self, hints);
+}
+
+/* Rotate Left / Right, for a picture or video shown alone, when the
+ * right-click Rotate offers it (the tool is installed and not turned off). */
+static gboolean
+can_rotate (NautilusFile *file)
+{
+    g_autoptr (GMenu) menu = g_menu_new ();
+
+    return file != NULL &&
+           nautilus_convert_fill_menu (menu, &(GList){ .data = file }, NAUTILUS_CONVERT_MENU_ROTATE);
+}
+
+static void show_current (NautilusQuickLook *self);
+static void watch_files (NautilusQuickLook *self,
+                         gboolean           watch);
+
+/* Swaps the file shown for the one now at its place. */
+static void
+replace_shown (NautilusQuickLook *self,
+               NautilusFile      *old,
+               NautilusFile      *fresh)
+{
+    if (old == fresh)
+    {
+        return;
+    }
+    watch_files (self, FALSE);
+    for (GList *l = self->files; l != NULL; l = l->next)
+    {
+        if (l->data == old)
+        {
+            nautilus_file_unref (l->data);
+            l->data = nautilus_file_ref (fresh);
+        }
+    }
+    if (self->alone == old)
+    {
+        g_set_object (&self->alone, fresh);
+    }
+    watch_files (self, TRUE);
+}
+
+static void
+on_rotated_ready (NautilusFile *fresh,
+                  gpointer      user_data)
+{
+    GWeakRef *ref = user_data;
+    g_autoptr (NautilusQuickLook) self = g_weak_ref_get (ref);
+    NautilusFile *file;
+
+    g_weak_ref_clear (ref);
+    g_free (ref);
+    file = self != NULL ? shown_file (self) : NULL;
+    if (file == NULL)
+    {
+        return;
+    }
+    {
+        g_autoptr (GFile) shown = nautilus_file_get_location (file);
+        g_autoptr (GFile) location = nautilus_file_get_location (fresh);
+
+        if (!g_file_equal (shown, location))
+        {
+            return; /* moved on to another file meanwhile */
+        }
+    }
+    replace_shown (self, file, fresh);
+    show_current (self);
+}
+
+/* The rotated file was written next to the original and moved over it, so
+ * the NautilusFile shown may be the old, now gone one, and its "changed"
+ * may not come at all: read the file at that place again and show it. */
+static void
+on_rotated (GtkWidget *parent)
+{
+    NautilusQuickLook *self = NAUTILUS_QUICK_LOOK (parent);
+    NautilusFile *file = shown_file (self);
+    g_autoptr (GFile) location = NULL;
+    g_autoptr (NautilusFile) fresh = NULL;
+    GWeakRef *ref;
+
+    if (file == NULL)
+    {
+        return;
+    }
+    location = nautilus_file_get_location (file);
+    fresh = nautilus_file_get (location);
+    nautilus_file_invalidate_attributes (fresh, NAUTILUS_FILE_ATTRIBUTE_INFO);
+    ref = g_new0 (GWeakRef, 1);
+    g_weak_ref_init (ref, self);
+    nautilus_file_call_when_ready (fresh, NAUTILUS_FILE_ATTRIBUTE_INFO, on_rotated_ready, ref);
+}
+
+static void
+on_rotate_clicked (GtkButton         *button,
+                   NautilusQuickLook *self)
+{
+    NautilusFile *file = shown_file (self);
+
+    if (file != NULL)
+    {
+        nautilus_convert_run_full (&(GList){ .data = file },
+                                   g_object_get_data (G_OBJECT (button), "target"),
+                                   GTK_WIDGET (self), on_rotated);
+    }
 }
 
 static void
@@ -591,6 +782,8 @@ show_current (NautilusQuickLook *self)
     update_rating (self);
     update_comment (self);
     update_keys_hint (self);
+    gtk_widget_set_visible (self->rotate_buttons, can_rotate (file));
+    self->shown_mtime = file != NULL ? nautilus_file_get_mtime (file) : 0;
 }
 
 static void
@@ -605,6 +798,15 @@ on_item_activated (NautilusQlCanvas  *canvas,
 static void
 on_file_changed (NautilusQuickLook *self)
 {
+    NautilusFile *file = shown_file (self);
+
+    /* Its contents changed (turned by Rotate, say): show it again. */
+    if (file != NULL && self->shown_mtime != 0 && !nautilus_file_is_gone (file) &&
+        nautilus_file_get_mtime (file) != self->shown_mtime)
+    {
+        show_current (self);
+        return;
+    }
     update_rating (self);
     update_comment (self);
     update_title (self);
@@ -742,6 +944,12 @@ on_key_pressed (GtkEventControllerKey *controller,
             return GDK_EVENT_STOP;
         }
         return GDK_EVENT_PROPAGATE;
+    }
+
+    if (mods == 0 && key == GDK_KEY_h)
+    {
+        toggle_setting ("quick-look-keys");
+        return GDK_EVENT_STOP;
     }
 
     if (mods == 0 && key == GDK_KEY_c && self->comment_file != NULL)
@@ -1351,12 +1559,43 @@ build_header (NautilusQuickLook *self)
     gtk_widget_set_visible (self->pdf_buttons, FALSE);
     adw_header_bar_pack_start (ADW_HEADER_BAR (header), self->pdf_buttons);
 
+    /* Turning a picture or video. */
+    self->rotate_buttons = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
+    {
+        static const struct { const char *icon, *tooltip, *target; } rotate[] =
+        {
+            { "object-rotate-left-symbolic", N_("Rotate Left"), "rotate-left" },
+            { "object-rotate-right-symbolic", N_("Rotate Right"), "rotate-right" },
+        };
+
+        for (guint i = 0; i < G_N_ELEMENTS (rotate); i++)
+        {
+            button = gtk_button_new_from_icon_name (rotate[i].icon);
+            gtk_widget_set_tooltip_text (button, _(rotate[i].tooltip));
+            gtk_widget_add_css_class (button, "flat");
+            gtk_widget_set_focus_on_click (button, FALSE);
+            g_object_set_data (G_OBJECT (button), "target", (gpointer) rotate[i].target);
+            g_signal_connect (button, "clicked", G_CALLBACK (on_rotate_clicked), self);
+            gtk_box_append (GTK_BOX (self->rotate_buttons), button);
+        }
+    }
+    gtk_widget_set_visible (self->rotate_buttons, FALSE);
+    adw_header_bar_pack_start (ADW_HEADER_BAR (header), self->rotate_buttons);
+
     self->open_button = gtk_button_new_with_mnemonic (_("_Open"));
     gtk_widget_add_css_class (self->open_button, "suggested-action");
     gtk_widget_set_tooltip_text (self->open_button, _("Open (Enter)"));
     gtk_widget_set_focus_on_click (self->open_button, FALSE);
     g_signal_connect_swapped (self->open_button, "clicked", G_CALLBACK (open_shown), self);
     adw_header_bar_pack_end (ADW_HEADER_BAR (header), self->open_button);
+
+    button = gtk_toggle_button_new ();
+    gtk_button_set_icon_name (GTK_BUTTON (button), "input-keyboard-symbolic");
+    gtk_widget_set_tooltip_text (button, _("Show Keys (H)"));
+    gtk_widget_add_css_class (button, "flat");
+    gtk_widget_set_focus_on_click (button, FALSE);
+    g_settings_bind (nautilus_flier_settings (), "quick-look-keys", button, "active", G_SETTINGS_BIND_DEFAULT);
+    adw_header_bar_pack_end (ADW_HEADER_BAR (header), button);
 
     return header;
 }
@@ -1437,12 +1676,18 @@ nautilus_quick_look_init (NautilusQuickLook *self)
 
     adw_toolbar_view_add_top_bar (ADW_TOOLBAR_VIEW (toolbar), build_header (self));
 
-    self->keys_hint = GTK_LABEL (gtk_label_new (NULL));
-    gtk_label_set_wrap (self->keys_hint, TRUE);
-    gtk_label_set_justify (self->keys_hint, GTK_JUSTIFY_CENTER);
-    gtk_widget_add_css_class (GTK_WIDGET (self->keys_hint), "quick-look-keys");
-    gtk_widget_add_css_class (GTK_WIDGET (self->keys_hint), "dim-label");
-    gtk_widget_add_css_class (GTK_WIDGET (self->keys_hint), "caption");
+    /* The key hints: a bar like the one under the files, hidden with H. */
+    /* A wrap box, not a flow box: each wrapped line is centred too. */
+    self->keys_box = ADW_WRAP_BOX (adw_wrap_box_new ());
+    adw_wrap_box_set_child_spacing (self->keys_box, 18);
+    adw_wrap_box_set_line_spacing (self->keys_box, 4);
+    adw_wrap_box_set_align (self->keys_box, 0.5);
+    gtk_widget_set_can_target (GTK_WIDGET (self->keys_box), FALSE);
+    self->keys_bar = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class (self->keys_bar, "quick-look-keys");
+    gtk_box_append (GTK_BOX (self->keys_bar), GTK_WIDGET (self->keys_box));
+    g_settings_bind (nautilus_flier_settings (), "quick-look-keys", self->keys_bar, "visible",
+                     G_SETTINGS_BIND_GET);
     /* The item's comment, above the key hints. */
     {
         GtkEventController *focus = gtk_event_controller_focus_new ();
@@ -1472,7 +1717,7 @@ nautilus_quick_look_init (NautilusQuickLook *self)
         GtkWidget *bottom = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
 
         gtk_box_append (GTK_BOX (bottom), self->comment_row);
-        gtk_box_append (GTK_BOX (bottom), GTK_WIDGET (self->keys_hint));
+        gtk_box_append (GTK_BOX (bottom), self->keys_bar);
         adw_toolbar_view_add_bottom_bar (ADW_TOOLBAR_VIEW (toolbar), bottom);
     }
 

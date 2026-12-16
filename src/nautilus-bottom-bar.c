@@ -21,6 +21,7 @@
 #include "nautilus-columns.h"
 #include "nautilus-file.h"
 #include "nautilus-labels.h"
+#include "nautilus-labels-ui.h"
 #include "nautilus-query-editor.h"
 #include "nautilus-toolbar-menu-sections.h"
 #include "nautilus-view-item.h"
@@ -42,6 +43,7 @@ struct _NautilusBottomBar
     GtkWidget *search_box;
     GtkWidget *flat_button;
     GtkWidget *graph_box;       /* the Graph view's options, shown with it */
+    GtkWidget *page_bar;        /* a page's own bar (LocalSend), shown instead */
 
     GtkCustomFilter *filter;
     GStrv words;                /* casefolded, of the filter text */
@@ -341,7 +343,8 @@ on_setting (NautilusBottomBar *self)
 {
     gboolean on = nautilus_bottom_bar_enabled ();
 
-    gtk_widget_set_visible (GTK_WIDGET (self), on);
+    /* A page's bar holds its controls: shown even with the bar off. */
+    gtk_widget_set_visible (GTK_WIDGET (self), on || self->page_bar != NULL);
     if (!on)
     {
         clear_filter (self);
@@ -424,12 +427,13 @@ build_views_popover (void)
     g_menu_append_item (menu, item);
     g_clear_object (&item);
 
-    /* Same setting as Preferences → Organize → Density, for all windows. */
-    g_menu_append (density, _("Co_mfortable"), "bar.density('comfortable')");
-    g_menu_append (density, _("Com_pact"), "bar.density('compact')");
-    g_menu_append (density, _("_Dense"), "bar.density('dense')");
-    g_menu_append (density, _("_Extra Dense"), "bar.density('extra-dense')");
-    g_menu_append_section (menu, _("Density"), G_MENU_MODEL (density));
+    /* Same setting as Preferences → Appearance → Density, for all windows:
+     * a slider (also Ctrl+wheel). */
+    item = g_menu_item_new (NULL, NULL);
+    g_menu_item_set_attribute (item, "custom", "s", "density");
+    g_menu_append_item (density, item);
+    g_clear_object (&item);
+    g_menu_append_section (menu, NULL, G_MENU_MODEL (density));
 
     append_item (more, _("_Flat View"), "win.flat-view");
     g_menu_append (more, _("_Visible Columns…"), "view.visible-columns");
@@ -452,6 +456,14 @@ build_views_popover (void)
     gtk_widget_set_tooltip_text (zoom_button, _("Zoom In"));
     gtk_widget_add_css_class (zoom_button, "flat");
     gtk_popover_menu_add_child (GTK_POPOVER_MENU (popover), zoom_button, "zoom-in");
+    {
+        GtkWidget *slider = nautilus_density_slider_new (TRUE);
+
+        gtk_widget_set_margin_start (slider, 12);
+        gtk_widget_set_margin_end (slider, 12);
+        gtk_widget_set_margin_top (slider, 6);
+        gtk_popover_menu_add_child (GTK_POPOVER_MENU (popover), slider, "density");
+    }
 
     return popover;
 }
@@ -604,6 +616,7 @@ nautilus_bottom_bar_dispose (GObject *object)
     g_clear_weak_pointer (&self->slot);
     g_clear_weak_pointer (&self->columns);
     g_clear_pointer (&self->box, gtk_widget_unparent);
+    g_clear_pointer (&self->page_bar, gtk_widget_unparent);
 
     G_OBJECT_CLASS (nautilus_bottom_bar_parent_class)->dispose (object);
 }
@@ -646,6 +659,32 @@ nautilus_bottom_bar_new (NautilusWindowSlot *slot)
     nautilus_shortcuts_add_tooltips (GTK_WIDGET (self));
 
     return GTK_WIDGET (self);
+}
+
+void
+nautilus_bottom_bar_set_page_bar (NautilusBottomBar *self,
+                                  GtkWidget         *bar)
+{
+    g_return_if_fail (NAUTILUS_IS_BOTTOM_BAR (self));
+
+    if (self->page_bar == bar)
+    {
+        return;
+    }
+    g_clear_pointer (&self->page_bar, gtk_widget_unparent);
+    if (bar != NULL)
+    {
+        self->page_bar = bar;
+        gtk_widget_set_parent (bar, GTK_WIDGET (self));
+    }
+    gtk_widget_set_visible (self->box, self->page_bar == NULL);
+    on_setting (self);
+}
+
+GtkWidget *
+nautilus_bottom_bar_get_page_bar (NautilusBottomBar *self)
+{
+    return self->page_bar;
 }
 
 void

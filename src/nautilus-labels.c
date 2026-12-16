@@ -7,6 +7,7 @@
 #define G_LOG_DOMAIN "nautilus-labels"
 
 #include "nautilus-labels.h"
+#include <math.h>
 
 #include <adwaita.h>
 #include <glib/gi18n.h>
@@ -122,6 +123,7 @@ enum
 {
     TAGS_CHANGED,
     COLORS_CHANGED,
+    DENSITY_ICONS_CHANGED,
     N_SIGNALS
 };
 
@@ -147,27 +149,202 @@ nautilus_flier_settings (void)
     return settings;
 }
 
-guint
-nautilus_density_icon_size (guint size)
-{
-    /* The standard icon sizes, which GNOME Files' zoom levels also use. */
-    static const guint sizes[] = { 16, 24, 32, 48, 64, 96, 128, 192, 256 };
-    /* How many sizes down: comfortable, compact, dense, extra-dense. */
-    static const guint steps[] = { 0, 1, 1, 2 };
-    guint density = g_settings_get_enum (nautilus_flier_settings (), "density");
-    guint down = density < G_N_ELEMENTS (steps) ? steps[density] : 0;
+/* ------------------------------------------------------------ Density
+ *
+ * "density-level" is the slider's number: the four named densities sit at
+ * 0 (comfortable), 1 (compact), 2 (dense) and 3 (extra-dense), anything
+ * in between draws in between, and it goes on both ways, down to -3
+ * (roomier, icons about twice as big) and up to 6 (denser, icons about
+ * half). The enum "density" always names the nearest of the four, for
+ * the window's classes, the palette and anything else that asks. */
 
+#define DENSITY_MIN (-3.0)
+#define DENSITY_MAX (6.0)
+
+/* The standard icon sizes, which GNOME Files' zoom levels also use. */
+static const guint standard_sizes[] = { 16, 24, 32, 48, 64, 96, 128, 192, 256 };
+
+static double density_level_cache = G_MAXDOUBLE;
+
+static guint
+standard_size_down (guint size,
+                    guint down)
+{
     for (guint i = 0; i < down; i++)
     {
-        guint smaller = sizes[0];
+        guint smaller = standard_sizes[0];
 
-        for (guint j = 0; j < G_N_ELEMENTS (sizes) && sizes[j] < size; j++)
+        for (guint j = 0; j < G_N_ELEMENTS (standard_sizes) && standard_sizes[j] < size; j++)
         {
-            smaller = sizes[j];
+            smaller = standard_sizes[j];
         }
         size = smaller;
     }
     return size;
+}
+
+double
+nautilus_density_level (void)
+{
+    if (density_level_cache == G_MAXDOUBLE)
+    {
+        density_level_cache = CLAMP (g_settings_get_double (nautilus_flier_settings (), "density-level"),
+                                     DENSITY_MIN, DENSITY_MAX);
+    }
+    return density_level_cache;
+}
+
+static guint
+icon_size_at (guint  size,
+              double level)
+{
+    /* How many standard sizes down at each named density. */
+    static const guint steps[] = { 0, 1, 1, 2 };
+    double result;
+
+    if (level <= 0)
+    {
+        /* Roomier than GNOME Files: ×2 at the end of the scale. */
+        result = size * pow (2.0, -level / 3.0);
+    }
+    else if (level >= 3)
+    {
+        /* Denser than extra-dense: ×0.5 at the end of the scale. */
+        result = standard_size_down (size, steps[3]) * pow (0.5, (level - 3) / 3.0);
+    }
+    else
+    {
+        guint lo = (guint) floor (level);
+        guint hi = MIN (lo + 1, 3);
+        double from = standard_size_down (size, steps[lo]);
+        double to = standard_size_down (size, steps[hi]);
+
+        result = from * pow (to / from, level - lo);
+    }
+    return CLAMP ((guint) round (result), 8, 512);
+}
+
+guint
+nautilus_density_icon_size (guint size)
+{
+    return icon_size_at (size, nautilus_density_level ());
+}
+
+/* The room around rows and items at each named density, in pixels, and
+ * where it goes past them. Comfortable is GNOME Files as it is; the steps
+ * follow what it does between its list zoom levels. */
+static int
+density_px (const double at[4],
+            double       level,
+            double       least)
+{
+    double value;
+
+    if (level <= 0)
+    {
+        value = at[0] * (1 - level / 4);
+    }
+    else if (level >= 3)
+    {
+        value = at[3] + (at[3] - at[2]) * (level - 3);
+    }
+    else
+    {
+        guint lo = (guint) floor (level);
+        guint hi = MIN (lo + 1, 3);
+
+        value = at[lo] + (at[hi] - at[lo]) * (level - lo);
+    }
+    return (int) round (MAX (value, least));
+}
+
+static GtkCssProvider *density_provider = NULL;
+
+static void
+update_density_css (void)
+{
+    double level = nautilus_density_level ();
+    static const double list_gap[] = { 8, 6, 3, 0 }, list_pad[] = { 6, 4, 2, 1 };
+    static const double small_gap[] = { 4, 3, 2, 0 }, small_pad[] = { 3, 2, 1, 0 };
+    static const double grid_pad[] = { 18, 14, 10, 6 }, grid_gap[] = { 6, 4, 2, 0 }, grid_cell[] = { 6, 4, 3, 2 };
+    static const double column_gap[] = { 2, 2, 0, 0 }, column_pad[] = { 2, 1, 1, 0 };
+    int gap, pad, column_margin;
+    g_autoptr (GString) css = g_string_new (NULL);
+
+    if (density_provider == NULL)
+    {
+        return;
+    }
+
+    gap = density_px (list_gap, level, 0);
+    pad = density_px (list_pad, level, 0);
+    g_string_append_printf (css,
+                            "window .nautilus-list-view columnview > listview { border-spacing: %dpx; --mako-row-gap: %dpx; }\n"
+                            "window .nautilus-list-view .nautilus-view-cell { padding-top: %dpx; padding-bottom: %dpx; }\n",
+                            gap, gap, pad, pad);
+    gap = density_px (small_gap, level, 0);
+    pad = density_px (small_pad, level, 0);
+    g_string_append_printf (css,
+                            "window .nautilus-list-view.compact columnview > listview { border-spacing: %dpx; --mako-row-gap: %dpx; }\n"
+                            "window .nautilus-list-view.compact .nautilus-view-cell { padding-top: %dpx; padding-bottom: %dpx; }\n",
+                            gap, gap, pad, pad);
+    g_string_append_printf (css,
+                            "window .nautilus-grid-view gridview { padding: %dpx; border-spacing: %dpx; }\n"
+                            "window .nautilus-grid-view .nautilus-view-cell { padding: %dpx; }\n",
+                            density_px (grid_pad, level, 2), density_px (grid_gap, level, 0),
+                            density_px (grid_cell, level, 1));
+    /* Columns: the middle column's cells and the side columns' rows
+     * together, so moving on doesn't jump. */
+    column_margin = density_px (column_gap, level, 0);
+    pad = density_px (column_pad, level, 0);
+    g_string_append_printf (css,
+                            "window nautilus-columns.columns-on .nautilus-list-view columnview > listview { border-spacing: %dpx; --mako-row-gap: %dpx; }\n"
+                            "window nautilus-columns.columns-on .nautilus-list-view.compact columnview > listview { border-spacing: %dpx; --mako-row-gap: %dpx; }\n"
+                            "window nautilus-columns.columns-on .nautilus-list-view .nautilus-view-cell,\n"
+                            "window nautilus-columns.columns-on .nautilus-list-view.compact .nautilus-view-cell { padding: %dpx 8px; }\n"
+                            "window nautilus-columns .miller-column > row { padding-top: %dpx; padding-bottom: %dpx; margin-bottom: %dpx; }\n",
+                            column_margin, column_margin, column_margin, column_margin, pad, pad, pad, column_margin);
+    /* Text follows the density a little: about 10% larger at the roomy
+     * end, 7.5% smaller at extra-dense, 15% at the dense end. */
+    {
+        double scale = level <= 0 ? 1.0 - level * 0.035 : 1.0 - level * 0.025;
+        char em[G_ASCII_DTOSTR_BUF_SIZE];
+
+        g_ascii_formatd (em, sizeof em, "%.3f", scale);
+        g_string_append_printf (css,
+                                "window .nautilus-list-view .nautilus-view-cell,\n"
+                                "window .nautilus-grid-view .nautilus-view-cell,\n"
+                                "window nautilus-columns .miller-column > row { font-size: %sem; }\n",
+                                em);
+    }
+    if (column_margin > 0)
+    {
+        g_string_append_printf (css,
+                                "window.alternate-rows nautilus-columns .miller-column > row.stripe-odd:not(:selected):not(:hover) "
+                                "{ box-shadow: 0 %dpx var(--mako-stripe); }\n", column_margin);
+    }
+    else
+    {
+        g_string_append (css, "window.alternate-rows nautilus-columns .miller-column > row.stripe-odd { box-shadow: none; }\n");
+    }
+    gtk_css_provider_load_from_string (density_provider, css->str);
+}
+
+void
+nautilus_density_install_css (void)
+{
+    GdkDisplay *display = gdk_display_get_default ();
+
+    if (density_provider != NULL || display == NULL)
+    {
+        return;
+    }
+    /* The settings watched, and the level in step with the named density. */
+    nautilus_labels_get ();
+    density_provider = gtk_css_provider_new ();
+    gtk_style_context_add_provider_for_display (display, GTK_STYLE_PROVIDER (density_provider),
+                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    update_density_css ();
 }
 
 static void
@@ -1217,6 +1394,69 @@ nautilus_labels_class_init (NautilusLabelsClass *klass)
     signals[COLORS_CHANGED] = g_signal_new ("colors-changed", G_TYPE_FROM_CLASS (klass),
                                             G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
                                             G_TYPE_NONE, 0);
+    signals[DENSITY_ICONS_CHANGED] = g_signal_new ("density-icons-changed", G_TYPE_FROM_CLASS (klass),
+                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+                                                   G_TYPE_NONE, 0);
+}
+
+/* The icon sizes the density draws, for every standard size: the views
+ * only rebuild when one of them changes, not at every step of the slider. */
+static guint density_icons[G_N_ELEMENTS (standard_sizes)];
+static guint density_icons_source = 0;
+
+static gboolean
+emit_density_icons_changed (gpointer user_data)
+{
+    density_icons_source = 0;
+    g_signal_emit (user_data, signals[DENSITY_ICONS_CHANGED], 0);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_density_level_changed (NautilusLabels *self)
+{
+    GSettings *settings = nautilus_flier_settings ();
+    double level;
+    int nearest;
+    gboolean icons_changed = FALSE;
+
+    density_level_cache = G_MAXDOUBLE;
+    level = nautilus_density_level ();
+    nearest = CLAMP ((int) round (level), 0, 3);
+    if (g_settings_get_enum (settings, "density") != nearest)
+    {
+        g_settings_set_enum (settings, "density", nearest);
+    }
+
+    update_density_css ();
+
+    for (guint i = 0; i < G_N_ELEMENTS (standard_sizes); i++)
+    {
+        guint size = icon_size_at (standard_sizes[i], level);
+
+        icons_changed |= density_icons[i] != size;
+        density_icons[i] = size;
+    }
+    /* The spacing follows at once; the icons, which rebuild the views, on
+     * the next frame or so, once for a burst of slider steps. */
+    if (icons_changed && density_icons_source == 0)
+    {
+        density_icons_source = g_timeout_add (24, emit_density_icons_changed, self);
+    }
+}
+
+/* A named density chosen (Jump, an older menu, gsettings): the slider moves
+ * to it, unless it's already nearest. */
+static void
+on_density_preset_changed (NautilusLabels *self)
+{
+    GSettings *settings = nautilus_flier_settings ();
+    int preset = g_settings_get_enum (settings, "density");
+
+    if (CLAMP ((int) round (nautilus_density_level ()), 0, 3) != preset)
+    {
+        g_settings_set_double (settings, "density-level", preset);
+    }
 }
 
 static void
@@ -1229,4 +1469,15 @@ nautilus_labels_init (NautilusLabels *self)
                              G_CALLBACK (on_colors_changed), self, G_CONNECT_SWAPPED);
     g_signal_connect_object (adw_style_manager_get_default (), "notify::accent-color",
                              G_CALLBACK (on_colors_changed), self, G_CONNECT_SWAPPED);
+
+    for (guint i = 0; i < G_N_ELEMENTS (standard_sizes); i++)
+    {
+        density_icons[i] = nautilus_density_icon_size (standard_sizes[i]);
+    }
+    g_signal_connect_object (nautilus_flier_settings (), "changed::density-level",
+                             G_CALLBACK (on_density_level_changed), self, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::density",
+                             G_CALLBACK (on_density_preset_changed), self, G_CONNECT_SWAPPED);
+    /* From before the slider: start where the named density was. */
+    on_density_preset_changed (self);
 }

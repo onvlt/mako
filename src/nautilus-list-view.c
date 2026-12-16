@@ -15,6 +15,7 @@
 #include "nautilus-labels.h"
 #include "nautilus-list-base-private.h"
 #include "nautilus-list-view.h"
+#include "nautilus-group-directory.h"
 #include "nautilus-ui-utilities.h"
 
 #include "nautilus-column-chooser.h"
@@ -877,7 +878,8 @@ nautilus_list_view_setup_directory (NautilusListBase  *list_base,
     }
     else if (nautilus_file_is_in_search (file) ||
              nautilus_file_is_in_recent (file) ||
-             nautilus_file_is_in_starred (file))
+             nautilus_file_is_in_starred (file) ||
+             NAUTILUS_IS_GROUP_DIRECTORY (nautilus_file_get_directory (file)))
     {
         self->path_attribute_q = g_quark_from_string ("where");
         self->file_path_base_location = get_base_location (self);
@@ -1433,7 +1435,7 @@ nautilus_list_view_init (NautilusListView *self)
 
     gtk_widget_add_css_class (GTK_WIDGET (self), "nautilus-list-view");
     /* "extra-dense" draws the icons smaller. */
-    g_signal_connect_object (nautilus_flier_settings (), "changed::density",
+    g_signal_connect_object (nautilus_labels_get (), "density-icons-changed",
                              G_CALLBACK (on_density_changed), self, G_CONNECT_SWAPPED);
 
     g_signal_connect_object (nautilus_flier_settings (), "changed::columns-stars",

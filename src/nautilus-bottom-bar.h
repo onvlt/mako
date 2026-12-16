@@ -31,6 +31,13 @@ gboolean   nautilus_bottom_bar_handle_event (NautilusBottomBar     *self,
 void       nautilus_bottom_bar_set_filter_text (NautilusBottomBar *self,
                                                 const char        *text);
 
+/* Shows @bar (a page's own controls, as LocalSend's) in place of the
+ * bar's, or the bar's own again for NULL. The bar keeps no reference of
+ * its own beyond being the parent. */
+void       nautilus_bottom_bar_set_page_bar (NautilusBottomBar *self,
+                                             GtkWidget         *bar);
+GtkWidget *nautilus_bottom_bar_get_page_bar (NautilusBottomBar *self);
+
 /* Whether the bar is on (the "bottom-bar" setting). */
 gboolean   nautilus_bottom_bar_enabled      (void);
 

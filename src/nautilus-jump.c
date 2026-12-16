@@ -14,6 +14,7 @@
 #include "nautilus-jump.h"
 
 #include <adwaita.h>
+#include <math.h>
 #include <glib/gi18n.h>
 
 #include "nautilus-application.h"
@@ -21,6 +22,7 @@
 #include "nautilus-bookmark-list.h"
 #include "nautilus-global-preferences.h"
 #include "nautilus-labels.h"
+#include "nautilus-labels-ui.h"
 #include "nautilus-localsearch-utilities.h"
 #include "nautilus-file.h"
 #include "nautilus-shortcuts.h"
@@ -70,7 +72,7 @@ static const Setting settings[] =
     { N_("Show Hidden Files"), N_("View"), "dot files", SCHEMA_CHOOSER, "show-hidden", NULL },
     { N_("Folders Before Files"), N_("View"), "sort first", SCHEMA_CHOOSER, "sort-directories-first", NULL },
     { N_("Click to Open"), N_("Files"), "single double mouse", SCHEMA_NAUTILUS, "click-policy", N_("single=Single|double=Double") },
-    { N_("Density"), N_("View"), "rows icons size compact", SCHEMA_FLIER, "density", DENSITY },
+    { N_("Density"), N_("View"), "rows icons size compact dense spacing zoom slider", SCHEMA_FLIER, "density-level", NULL },
     { N_("Sidebar Density"), N_("Sidebar"), "rows size compact", SCHEMA_FLIER, "sidebar-density", DENSITY },
     { N_("Inspector"), N_("Inspector"), "details panel info", SCHEMA_FLIER, "inspector-visible", NULL },
     { N_("Inspector Density"), N_("Inspector"), "details compact", SCHEMA_FLIER, "inspector-density",
@@ -106,6 +108,7 @@ static const Setting settings[] =
       N_("simple=Simple|detailed=Detailed") },
     { N_("Sidebar Groups"), N_("Sidebar"), "sections fold", SCHEMA_FLIER, "sidebar-groups", NULL },
     { N_("Sidebar Group Titles"), N_("Sidebar"), "sections headers names hide", SCHEMA_FLIER, "sidebar-titles", NULL },
+    { N_("Sidebar as a Panel"), N_("Sidebar"), "card rounded framed look style", SCHEMA_FLIER, "sidebar-panel", NULL },
     { N_("Storage Usage in the Sidebar"), N_("Sidebar"), "disk drive space", SCHEMA_FLIER, "sidebar-storage-usage", NULL },
     { N_("Progress Panel"), N_("Copying"), "copy move", SCHEMA_FLIER, "progress-popup", NULL },
     { N_("Progress Panel in Its Own Window"), N_("Copying"), "copy move popup", SCHEMA_FLIER, "progress-popup-window", NULL },
@@ -1421,6 +1424,18 @@ setting_control (const Setting *setting)
         return toggle;
     }
 
+    if (g_str_equal (setting->key, "density-level"))
+    {
+        /* The same slider as in the View menu; the typing stays in the entry. */
+        GtkWidget *slider = nautilus_density_slider_new (FALSE);
+        GtkWidget *scale = gtk_widget_get_last_child (slider);
+
+        gtk_widget_set_valign (slider, GTK_ALIGN_CENTER);
+        gtk_widget_set_focusable (scale, FALSE);
+        gtk_widget_set_focus_on_click (scale, FALSE);
+        return slider;
+    }
+
     if (g_variant_type_equal (type, G_VARIANT_TYPE_INT32))
     {
         g_autoptr (GVariant) range = g_settings_schema_key_get_range (key);
@@ -1524,6 +1539,14 @@ change_setting (const Setting *setting)
     if (g_variant_is_of_type (value, G_VARIANT_TYPE_BOOLEAN))
     {
         g_settings_set_boolean (gsettings, setting->key, !g_variant_get_boolean (value));
+    }
+    else if (g_variant_is_of_type (value, G_VARIANT_TYPE_DOUBLE))
+    {
+        /* Density: on to the next named one, round after Extra Dense. */
+        double level = g_variant_get_double (value);
+        int next = (int) floor (level + 0.001) + 1;
+
+        g_settings_set_double (gsettings, setting->key, next >= 0 && next <= 3 ? next : 0);
     }
     else if (setting->choices != NULL)
     {

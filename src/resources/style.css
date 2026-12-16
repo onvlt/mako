@@ -552,7 +552,18 @@ nautilus-bottom-bar .bottom-filter > image { opacity: 0.6; }
   color: var(--popover-fg-color);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.25), 0 0 0 1px rgb(0 0 0 / 0.08);
 }
-.quick-look-keys { padding: 6px 12px 8px 12px; }
+/* Quick Look's key hints: a bar like the one under the files, each key in a chip. */
+.quick-look-keys { border-top: 1px solid var(--border-color); padding: 6px 12px; }
+.quick-look-keys wrapbox { min-height: 0; }
+.quick-look-key {
+  padding: 0 6px;
+  min-width: 10px;
+  border-radius: 5px;
+  background-color: alpha(currentColor, 0.1);
+  box-shadow: inset 0 -1px alpha(currentColor, 0.15);
+  font-weight: bold;
+  font-size: 0.9em;
+}
 
 /* Sidebar groups (the sidebar-groups setting), like File Flier's: a header
  * row with the group's icon, its name in bold and an arrow. */
@@ -568,47 +579,36 @@ nautilus-bottom-bar .bottom-filter > image { opacity: 0.6; }
 }
 .navigation-sidebar.sidebar-grouped row:not(.sidebar-group-header) > revealer > box { margin-left: 12px; }
 
-/* Density (Preferences → Organize). Two settings: "density" for the
- * files (window.density-*) and "sidebar-density" for the sidebar
- * (window.sidebar-density-*). Comfortable is GNOME Files as it is. The
- * steps follow what GNOME Files does between its list zoom levels (icon,
- * padding and spacing shrink together; its small zoom has 3px padding and
- * 4px spacing): the icons go down the standard sizes
- * (nautilus_density_icon_size ()) and the room around them with them. */
-window.density-compact .nautilus-list-view columnview > listview { border-spacing: 6px; --mako-row-gap: 6px; }
-window.density-compact .nautilus-list-view .nautilus-view-cell { padding-top: 4px; padding-bottom: 4px; }
-window.density-compact .nautilus-list-view.compact columnview > listview { border-spacing: 3px; --mako-row-gap: 3px; }
-window.density-compact .nautilus-list-view.compact .nautilus-view-cell { padding-top: 2px; padding-bottom: 2px; }
-window.density-dense .nautilus-list-view columnview > listview { border-spacing: 3px; --mako-row-gap: 3px; }
-window.density-dense .nautilus-list-view .nautilus-view-cell { padding-top: 2px; padding-bottom: 2px; }
-window.density-dense .nautilus-list-view.compact columnview > listview { border-spacing: 2px; --mako-row-gap: 2px; }
-window.density-dense .nautilus-list-view.compact .nautilus-view-cell { padding-top: 1px; padding-bottom: 1px; }
-window.density-extra-dense .nautilus-list-view columnview > listview { border-spacing: 0; --mako-row-gap: 0px; }
-window.density-extra-dense .nautilus-list-view .nautilus-view-cell { padding-top: 1px; padding-bottom: 1px; }
-window.density-extra-dense .nautilus-list-view.compact .nautilus-view-cell { padding-top: 0; padding-bottom: 0; }
+/* Density of the files (setting density-level, the slider): the room
+ * around rows and items is made in code from the level
+ * (nautilus-labels.c, update_density_css ()), the icons with it
+ * (nautilus_density_icon_size ()). The sidebar has its own setting. */
 
-window.density-compact .nautilus-grid-view gridview { padding: 14px; border-spacing: 4px; }
-window.density-compact .nautilus-grid-view .nautilus-view-cell { padding: 4px; }
-window.density-dense .nautilus-grid-view gridview { padding: 10px; border-spacing: 2px; }
-window.density-dense .nautilus-grid-view .nautilus-view-cell { padding: 3px; }
-window.density-extra-dense .nautilus-grid-view gridview { padding: 6px; border-spacing: 0; }
-window.density-extra-dense .nautilus-grid-view .nautilus-view-cell { padding: 2px; }
-
-/* Columns: the middle column's cells and the side columns' rows together. */
-window.density-compact nautilus-columns.columns-on .nautilus-list-view columnview > listview { border-spacing: 2px; --mako-row-gap: 2px; }
-window.density-compact nautilus-columns.columns-on .nautilus-list-view .nautilus-view-cell { padding: 1px 8px; }
-window.density-compact nautilus-columns .miller-column > row { padding-top: 1px; padding-bottom: 1px; margin-bottom: 2px; }
-window.density-dense nautilus-columns.columns-on .nautilus-list-view columnview > listview { border-spacing: 0; --mako-row-gap: 0px; }
-window.density-dense nautilus-columns.columns-on .nautilus-list-view .nautilus-view-cell { padding: 1px 8px; }
-window.density-dense nautilus-columns .miller-column > row { padding-top: 1px; padding-bottom: 1px; margin-bottom: 0; }
-window.density-extra-dense nautilus-columns.columns-on .nautilus-list-view columnview > listview { border-spacing: 0; --mako-row-gap: 0px; }
-window.density-extra-dense nautilus-columns.columns-on .nautilus-list-view .nautilus-view-cell { padding: 0 8px; }
-window.density-extra-dense nautilus-columns .miller-column > row { padding-top: 0; padding-bottom: 0; margin-bottom: 0; }
+/* The sidebar as a panel (setting sidebar-panel): a rounded card of its
+ * own, in the sidebar's colour, with a gap of the window's around it and
+ * no line along its edge; beside framed panels, the same gap as theirs. */
+window.sidebar-panel .sidebar-pane,
+window.sidebar-panel .sidebar-pane:backdrop {
+  background-color: var(--mako-gap, var(--view-bg-color));
+  box-shadow: none;
+}
+window.sidebar-panel placessidebar {
+  background-color: var(--mako-sidebar);
+  border-radius: 10px;
+  margin: 0 6px 6px 6px;
+}
+window.sidebar-panel.framed-panels placessidebar { margin-right: 0; }
+/* Uniform's sidebar is the views' colour: a hair apart so it reads as a card. */
+window.theme-uniform.sidebar-panel placessidebar { background-color: color-mix(in srgb, var(--mako-sidebar) 94%, currentColor); }
 
 /* The sidebar, on its own setting. */
 window.sidebar-density-compact placessidebar .navigation-sidebar > row { min-height: 30px; }
 window.sidebar-density-dense placessidebar .navigation-sidebar > row { min-height: 26px; margin-bottom: 1px; }
 window.sidebar-density-extra-dense placessidebar .navigation-sidebar > row { min-height: 22px; margin-bottom: 0; padding-top: 0; padding-bottom: 0; }
+/* Text follows the density a little, like the file views. */
+window.sidebar-density-compact placessidebar .navigation-sidebar > row { font-size: 0.97em; }
+window.sidebar-density-dense placessidebar .navigation-sidebar > row { font-size: 0.95em; }
+window.sidebar-density-extra-dense placessidebar .navigation-sidebar > row { font-size: 0.92em; }
 
 /* The file operations card in the corner of the window */
 .progress-popup {
@@ -803,6 +803,10 @@ window.framed-panels { --mako-sidebar: color-mix(in srgb, var(--mako-tile-bg) 94
 /* Uniform: the sidebar in the views' colour. */
 window.theme-uniform { --mako-sidebar: var(--view-bg-color); }
 window.theme-uniform.framed-panels { --mako-sidebar: var(--mako-tile-bg); }
+/* The sidebar is the panels' colour, so the dark line along its edge only
+ * draws a seam between two equal colours: no line. */
+window.theme-uniform .sidebar-pane,
+window.theme-uniform .sidebar-pane:backdrop { box-shadow: none; }
 
 /* Classic: GNOME's own greys throughout, like the rest of the system: the
  * sidebar's, the views' for the panels (also when framed, instead of
@@ -811,11 +815,39 @@ window.theme-uniform.framed-panels { --mako-sidebar: var(--mako-tile-bg); }
 window.theme-classic,
 window.theme-classic.framed-panels { --mako-sidebar: var(--sidebar-bg-color); }
 window.theme-classic.framed-panels { --mako-tile-bg: var(--view-bg-color); }
+/* GNOME's greys, but the same when Mako isn't focused: libadwaita darkens
+ * the header bar and sidebar then (the other themes set both colours). */
+window.theme-classic {
+  --headerbar-backdrop-color: var(--headerbar-bg-color);
+  --sidebar-backdrop-color: var(--sidebar-bg-color);
+  --secondary-sidebar-backdrop-color: var(--secondary-sidebar-bg-color);
+}
+/* Framed: the header bars, the bars above and the gaps are one colour,
+ * focused or not (libadwaita repaints header bars, top bars and side
+ * panes on :backdrop with its own backdrop colours). */
+window.theme-classic.framed-panels headerbar:backdrop,
+window.theme-fog.framed-panels headerbar:backdrop,
+window.theme-classic.framed-panels toolbarview > .top-bar,
+window.theme-classic.framed-panels toolbarview > .top-bar:backdrop,
+window.theme-fog.framed-panels toolbarview > .top-bar,
+window.theme-fog.framed-panels toolbarview > .top-bar:backdrop { background-color: var(--mako-gap); box-shadow: none; }
+window.theme-classic.framed-panels .sidebar-pane:backdrop,
+window.theme-classic.framed-panels .content-pane:backdrop { transition: none; }
+/* No dark line along the sidebar's edge: its grey is apart enough. */
+window.theme-classic .sidebar-pane,
+window.theme-classic .sidebar-pane:backdrop { box-shadow: none; }
 /* Behind the panels is otherwise the views' colour, the panels' own here:
  * the gaps and the header bar in GNOME's sidebar grey, so the panels read
  * as cards. The inspector sits beside the tiles, not in them, so the paned
  * holding both is painted too (else its rounded corners show dark). */
 window.theme-classic.framed-panels { --mako-gap: var(--sidebar-bg-color); }
+/* The window itself in the gap colour too: it shows through as a dark
+ * 1px line wherever the panes don't quite meet, as along the sidebar
+ * (window.view paints the views' colour). */
+window.theme-classic.framed-panels,
+window.theme-classic.framed-panels overlay-split-view,
+window.theme-fog.framed-panels,
+window.theme-fog.framed-panels overlay-split-view { background-color: var(--mako-gap); }
 window.theme-fog.framed-panels { --mako-gap: #d2d2d7; }
 window.theme-classic.framed-panels paned.inspector-paned,
 window.theme-fog.framed-panels paned.inspector-paned,
@@ -922,9 +954,14 @@ window.alternate-rows .nautilus-list-view columnview > listview > row.stripe-odd
 window.alternate-rows nautilus-columns .miller-column > row.stripe-odd:not(:selected):not(:hover) {
   box-shadow: 0 2px var(--mako-stripe);
 }
-window.alternate-rows.density-dense nautilus-columns .miller-column > row.stripe-odd,
-window.alternate-rows.density-extra-dense nautilus-columns .miller-column > row.stripe-odd {
-  box-shadow: none;
+/* Hover: libadwaita's hover wash is about as strong as a stripe, so with
+ * stripes on a hovered row looked like just another stripe. Use a faint
+ * accent tint instead, which reads as "pointer here" on either band. */
+window.alternate-rows listview > row:hover:not(:selected) {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+}
+window.alternate-rows listview > row:hover:active:not(:selected) {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
 }
 
 /* More fun themes, after well-known palettes (Nord, Dracula, Gruvbox,
@@ -1269,3 +1306,10 @@ button.localsend-cancel {
   padding: 8px 12px;
   border-top: 1px solid var(--border-color);
 }
+/* On a LocalSend tab the bar sits in the tab's bottom bar instead. */
+nautilus-bottom-bar > .localsend-bar { padding: 4px 6px 4px 6px; border-top: none; }
+nautilus-bottom-bar > .localsend-bar button.pill { padding: 4px 18px; min-height: 0; }
+
+/* A sidebar group's icon opens the group as a folder. */
+.navigation-sidebar row.sidebar-group-header image.sidebar-group-open { border-radius: 5px; padding: 2px; margin: -2px; }
+.navigation-sidebar row.sidebar-group-header image.sidebar-group-open:hover { background-color: alpha(currentColor, 0.15); }

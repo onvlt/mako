@@ -189,6 +189,30 @@ restore_variable (const char *name,
     g_free (value);
 }
 
+static gboolean renderer_forced;
+
+/* GTK picks its renderer once, for the first window: after that the
+ * variable can go, so apps started from Mako pick their own. */
+static void
+on_first_window_realized (GtkWidget *window)
+{
+    if (renderer_forced)
+    {
+        renderer_forced = FALSE;
+        g_unsetenv ("GSK_RENDERER");
+    }
+}
+
+static void
+on_window_added (GtkApplication *application,
+                 GtkWindow      *window)
+{
+    if (renderer_forced)
+    {
+        g_signal_connect_after (window, "realize", G_CALLBACK (on_first_window_realized), NULL);
+    }
+}
+
 static void
 restore_portal_environment (gpointer user_data)
 {
@@ -251,6 +275,17 @@ main (int   argc,
         g_setenv ("ADW_DISABLE_PORTAL", "1", FALSE);
     }
 
+    /* On NVIDIA, GTK's Vulkan renderer runs out of device memory and
+     * crashes in the driver while playing a large video when the card's
+     * BAR window is small (no Resizable BAR: 256 MB, as on many RTX 30
+     * cards). Its GL renderer plays the same video fine. */
+    if (g_getenv ("GSK_RENDERER") == NULL &&
+        g_file_test ("/proc/driver/nvidia/version", G_FILE_TEST_EXISTS))
+    {
+        g_setenv ("GSK_RENDERER", "gl", TRUE);
+        renderer_forced = TRUE;
+    }
+
     if (getuid () == 0)
     {
         g_warning (_("Running as root is not supported. "
@@ -264,6 +299,7 @@ main (int   argc,
     application = nautilus_application_new ();
     /* "startup" runs the class handler first, so GTK is initialized here. */
     g_signal_connect (application, "startup", G_CALLBACK (host_settings_bind), NULL);
+    g_signal_connect (application, "window-added", G_CALLBACK (on_window_added), NULL);
 
     /* hold indefinitely if we're asked to persist */
     if (g_getenv ("NAUTILUS_PERSIST") != NULL)

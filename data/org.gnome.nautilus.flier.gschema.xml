@@ -46,6 +46,17 @@
       <summary>Density</summary>
       <description>How much room rows and items get in the list, grid and columns: “comfortable” as GNOME Files has it, “compact”, “dense” or “extra-dense”. The denser ones also draw the icons one standard size smaller (two in “extra-dense”).</description>
     </key>
+    <key type="d" name="density-level">
+      <range min="-3" max="6"/>
+      <default>0</default>
+      <summary>Density, on a scale</summary>
+      <description>The density as a number, as the slider sets it: 0 “comfortable”, 1 “compact”, 2 “dense”, 3 “extra-dense”, anything between them, down to -3 (roomier, icons about twice as big) and up to 6 (denser still, icons about half as big). “density” follows the nearest of the four and setting it moves this to it.</description>
+    </key>
+    <key type="b" name="sidebar-panel">
+      <default>false</default>
+      <summary>Sidebar as a panel</summary>
+      <description>Draw the sidebar as a rounded card of its own with a gap around it, like a panel, instead of flush with the window.</description>
+    </key>
     <key name="sidebar-density" enum="org.gnome.nautilus.flier.Density">
       <default>'comfortable'</default>
       <summary>Sidebar density</summary>
@@ -157,6 +168,11 @@
       <summary>LocalSend</summary>
       <description>Offer sending files to phones and computers nearby with LocalSend: the sidebar place and the LocalSend… menu item. The other device needs the LocalSend app.</description>
     </key>
+    <key type="b" name="gdrive">
+      <default>false</default>
+      <summary>Google Drive</summary>
+      <description>Keep a Google Drive in the folder Google Drive, synced both ways by the mako-gdrive helper (rclone): the sidebar place, the Google Drive menu and online-only folders. Turning it on asks to sign in to Google in the browser.</description>
+    </key>
     <key type="b" name="file-tools">
       <default>true</default>
       <summary>Picture and video tools</summary>
@@ -186,6 +202,11 @@
       <default>true</default>
       <summary>Ratings and tags on the Quick Look canvas</summary>
       <description>Show stars and tag dots on the items when several files are previewed at once.</description>
+    </key>
+    <key type="b" name="quick-look-keys">
+      <default>true</default>
+      <summary>Key hints in Quick Look</summary>
+      <description>Show the keys that work for what is previewed in a bar at the bottom of Quick Look (H hides it).</description>
     </key>
     <key type="b" name="quick-look-pdf-dual">
       <default>false</default>

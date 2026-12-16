@@ -25,6 +25,7 @@
 #define G_LOG_DOMAIN "nautilus-view"
 
 #include "nautilus-files-view.h"
+#include "nautilus-group-directory.h"
 
 #include <gdk/gdk.h>
 #include <gio/gio.h>
@@ -52,6 +53,7 @@
 #include "nautilus-labels.h"
 #include "nautilus-context-menu.h"
 #include "nautilus-convert.h"
+#include "nautilus-gdrive.h"
 #include "nautilus-localsend.h"
 #include "nautilus-labels-ui.h"
 #include "nautilus-file.h"
@@ -1012,8 +1014,11 @@ showing_recent_directory (NautilusFilesView *self)
 static gboolean
 showing_starred_directory (NautilusFilesView *self)
 {
+    /* A sidebar group shown as a folder (mako-group://) works the same:
+     * its items live elsewhere. */
     return self->directory_as_file != NULL &&
-           nautilus_file_is_in_starred (self->directory_as_file);
+           (nautilus_file_is_in_starred (self->directory_as_file) ||
+            NAUTILUS_IS_GROUP_DIRECTORY (self->directory));
 }
 
 static gboolean
@@ -3034,7 +3039,9 @@ action_paste_files_accel (GSimpleAction *action,
     if (showing_starred_directory (view))
     {
         nautilus_show_ok_dialog (_("Could not paste files"),
-                                 _("Cannot paste files into Starred"),
+                                 NAUTILUS_IS_GROUP_DIRECTORY (view->directory)
+                                 ? _("Cannot paste files into a sidebar group")
+                                 : _("Cannot paste files into Starred"),
                                  GTK_WIDGET (view));
     }
     else if (showing_recent_directory (view))
@@ -3921,6 +3928,14 @@ nautilus_files_view_update_status_overlay (NautilusFilesView *self)
             adw_status_page_set_title (status_page, _("Trash is Empty"));
             adw_status_page_set_description (status_page, NULL);
         }
+        else if (nautilus_group_directory_is_location (self->location))
+        {
+            const char *icon = nautilus_group_directory_icon_for (self->location);
+
+            adw_status_page_set_icon_name (status_page, icon != NULL ? icon : "folder-symbolic");
+            adw_status_page_set_title (status_page, _("Nothing Here"));
+            adw_status_page_set_description (status_page, _("This sidebar group is empty"));
+        }
         else if (g_file_has_uri_scheme (self->location, SCHEME_STARRED))
         {
             adw_status_page_set_icon_name (status_page, "starred-symbolic");
@@ -3938,6 +3953,10 @@ nautilus_files_view_update_status_overlay (NautilusFilesView *self)
             adw_status_page_set_icon_name (status_page, "network-computer-symbolic");
             adw_status_page_set_title (status_page, _("No Known Connections"));
             adw_status_page_set_description (status_page, _("Enter an address to connect to a network location."));
+        }
+        else if (nautilus_gdrive_fill_status_page (status_page, self->location))
+        {
+            /* An online-only Google Drive folder, or the Drive not connected yet. */
         }
         else
         {
@@ -8309,6 +8328,20 @@ update_selection_menu (NautilusFilesView *self,
         }
     }
 
+    /* Google Drive, for files in the synced folder. */
+    {
+        gboolean any = mode == NAUTILUS_MODE_BROWSE &&
+                       nautilus_gdrive_fill_menu (G_MENU (gtk_builder_get_object (builder, "gdrive-submenu-section")),
+                                                  selection);
+
+        object = gtk_builder_get_object (builder, "file-actions-section");
+        i = nautilus_g_menu_model_find_by_string (G_MENU_MODEL (object), "nautilus-menu-item", "gdrive-submenu");
+        if (i >= 0 && !any)
+        {
+            g_menu_remove (G_MENU (object), i);
+        }
+    }
+
     const char *view_name = NAUTILUS_IS_NETWORK_VIEW (self->list_base) ? "network" : "normal";
 
     /* Filter  the menus at the end to not interfere with other checks */
@@ -9815,6 +9848,9 @@ nautilus_files_view_init (NautilusFilesView *self)
     gchar *templates_uri;
     GdkClipboard *clipboard;
 
+    /* An online-only Drive folder's page follows the sync's state. */
+    g_signal_connect_object (nautilus_gdrive_get (), "changed",
+                             G_CALLBACK (nautilus_files_view_update_status_overlay), self, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::selection-status",
                              G_CALLBACK (schedule_update_status), self, G_CONNECT_SWAPPED);
 

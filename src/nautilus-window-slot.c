@@ -3120,6 +3120,12 @@ nautilus_window_slot_get_columns (NautilusWindowSlot *self)
     return self->columns;
 }
 
+GtkWidget *
+nautilus_window_slot_get_bottom_bar (NautilusWindowSlot *self)
+{
+    return self->bottom_bar;
+}
+
 NautilusFilesView *
 nautilus_window_slot_get_current_view (NautilusWindowSlot *self)
 {

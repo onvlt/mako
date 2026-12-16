@@ -52,6 +52,7 @@
 #include "nautilus-file-undo-manager.h"
 #include "nautilus-file-undo-operations.h"
 #include "nautilus-file-utilities.h"
+#include "nautilus-gdrive.h"
 #include "nautilus-filename-utilities.h"
 #include "nautilus-global-preferences.h"
 #include "nautilus-icon-info.h"
@@ -4994,6 +4995,21 @@ nautilus_file_get_emblem_icons (NautilusFile *file)
     if (icon != NULL)
     {
         icons = g_list_prepend (icons, icon);
+    }
+
+    /* Google Drive folders that are online only, or coming down. */
+    if (file->details->type == G_FILE_TYPE_DIRECTORY && nautilus_gdrive_enabled ())
+    {
+        g_autoptr (GFile) location = nautilus_file_get_location (file);
+
+        if (nautilus_gdrive_is_downloading (location))
+        {
+            icons = g_list_prepend (icons, g_themed_icon_new ("folder-download-symbolic"));
+        }
+        else if (nautilus_gdrive_is_online_only (location))
+        {
+            icons = g_list_prepend (icons, g_themed_icon_new ("weather-overcast-symbolic"));
+        }
     }
 
     g_list_free_full (keywords, g_free);

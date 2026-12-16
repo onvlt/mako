@@ -35,6 +35,14 @@ void        nautilus_convert_run         (GList      *files,
                                           const char *id,
                                           GtkWidget  *parent);
 
+/* Called when a run made or changed at least one file, if parent is still there. */
+typedef void (*NautilusConvertDone) (GtkWidget *parent);
+
+void        nautilus_convert_run_full    (GList              *files,
+                                          const char         *id,
+                                          GtkWidget          *parent,
+                                          NautilusConvertDone done);
+
 /* For Preferences: every target, in the user's order. */
 guint       nautilus_convert_get_n_targets (void);
 const char *nautilus_convert_target_id     (guint       i);

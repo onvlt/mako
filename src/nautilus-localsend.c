@@ -43,9 +43,11 @@
 #include <netdb.h>
 #include <sys/socket.h>
 
+#include "nautilus-bottom-bar.h"
 #include "nautilus-file.h"
 #include "nautilus-labels.h"
 #include "nautilus-window-slot.h"
+#include "qrcodegen.h"
 
 #define GROUP "224.0.0.167"
 #define PORT 53317
@@ -1465,6 +1467,8 @@ typedef struct
     GtkWidget *hint;
     GtkWidget *clear_button;
     GtkWidget *send_button;
+    GtkWidget *bar;             /* ref: phone, hint, send; in the tab's bottom bar on a page */
+    GtkWidget *phone_hint;      /* in the QR popover */
     gulong devices_id;
     gulong transfer_id;
     guint radar_tick;
@@ -1492,6 +1496,17 @@ view_free (View *view)
 
     g_clear_signal_handler (&view->devices_id, hub);
     g_clear_signal_handler (&view->transfer_id, hub);
+    if (view->bar != NULL)
+    {
+        GtkWidget *parent = gtk_widget_get_parent (view->bar);
+
+        /* Lent to a bottom bar: its callbacks point here, take it back. */
+        if (NAUTILUS_IS_BOTTOM_BAR (parent))
+        {
+            nautilus_bottom_bar_set_page_bar (NAUTILUS_BOTTOM_BAR (parent), NULL);
+        }
+        g_clear_object (&view->bar);
+    }
     if (view->radar_tick != 0 && view->radar != NULL)
     {
         gtk_widget_remove_tick_callback (view->radar, view->radar_tick);
@@ -2330,6 +2345,119 @@ computer_name (void)
     return g_strdup (g_get_host_name ());
 }
 
+/* ------------------------------------------------------------ Phone QR */
+
+/* Where a phone camera goes: LocalSend's download page, which sends it
+ * on to its app store (or opens the app's page if it is installed). */
+#define LOCALSEND_PHONE_URL "https://localsend.org/download"
+
+static void
+draw_qr (GtkDrawingArea *area,
+         cairo_t        *cr,
+         int             width,
+         int             height,
+         gpointer        data)
+{
+    const guint8 *qr = data;
+    int size = qrcodegen_getSize (qr);
+    int quiet = 3;
+    int modules = size + 2 * quiet;
+    double cell = floor (MIN (width, height) / (double) modules);
+    double x0 = floor ((width - cell * modules) / 2);
+    double y0 = floor ((height - cell * modules) / 2);
+    double side = cell * modules;
+    double r = cell * 1.5;
+
+    /* Always dark on white: phones read that best, in dark mode too */
+    cairo_new_sub_path (cr);
+    cairo_arc (cr, x0 + side - r, y0 + r, r, -G_PI / 2, 0);
+    cairo_arc (cr, x0 + side - r, y0 + side - r, r, 0, G_PI / 2);
+    cairo_arc (cr, x0 + r, y0 + side - r, r, G_PI / 2, G_PI);
+    cairo_arc (cr, x0 + r, y0 + r, r, G_PI, 3 * G_PI / 2);
+    cairo_close_path (cr);
+    cairo_set_source_rgb (cr, 1, 1, 1);
+    cairo_fill (cr);
+
+    cairo_set_source_rgb (cr, 0, 0, 0);
+    for (int y = 0; y < size; y++)
+    {
+        for (int x = 0; x < size; x++)
+        {
+            if (qrcodegen_getModule (qr, x, y))
+            {
+                cairo_rectangle (cr, x0 + (x + quiet) * cell, y0 + (y + quiet) * cell, cell, cell);
+            }
+        }
+    }
+    cairo_fill (cr);
+}
+
+static GtkWidget *
+new_qr_area (const char *text)
+{
+    guint8 *qr = g_malloc (qrcodegen_BUFFER_LEN_MAX);
+    g_autofree guint8 *temp = g_malloc (qrcodegen_BUFFER_LEN_MAX);
+    GtkWidget *area = gtk_drawing_area_new ();
+
+    if (!qrcodegen_encodeText (text, temp, qr, qrcodegen_Ecc_MEDIUM,
+                               qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX,
+                               qrcodegen_Mask_AUTO, TRUE))
+    {
+        g_free (qr);
+        return area;
+    }
+    gtk_drawing_area_set_content_width (GTK_DRAWING_AREA (area), 216);
+    gtk_drawing_area_set_content_height (GTK_DRAWING_AREA (area), 216);
+    gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (area), draw_qr, qr, g_free);
+    gtk_widget_set_halign (area, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class (area, "localsend-qr");
+    return area;
+}
+
+/* A button that shows a code to scan with a phone, to get LocalSend
+ * there quickly. */
+static GtkWidget *
+new_phone_button (View *view)
+{
+    const char *icons[] = { "qr-code-symbolic", "phone-symbolic", NULL };
+    g_autoptr (GIcon) icon = g_themed_icon_new_from_names ((char **) icons, -1);
+    GtkWidget *button = gtk_menu_button_new ();
+    GtkWidget *popover = gtk_popover_new ();
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
+    GtkWidget *title = gtk_label_new (_("Connect a Phone"));
+    GtkWidget *body = gtk_label_new (_("Scan with the phone's camera to get LocalSend, then open it on the same network."));
+    GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+
+    gtk_box_append (GTK_BOX (content), gtk_image_new_from_gicon (icon));
+    gtk_box_append (GTK_BOX (content), gtk_label_new_with_mnemonic (_("_Phone")));
+    gtk_menu_button_set_child (GTK_MENU_BUTTON (button), content);
+    gtk_widget_add_css_class (button, "flat");
+    gtk_widget_set_tooltip_text (button, _("Show a code to scan with a phone"));
+
+    gtk_widget_add_css_class (title, "title-4");
+    gtk_box_append (GTK_BOX (box), title);
+    gtk_box_append (GTK_BOX (box), new_qr_area (LOCALSEND_PHONE_URL));
+    gtk_label_set_wrap (GTK_LABEL (body), TRUE);
+    gtk_label_set_justify (GTK_LABEL (body), GTK_JUSTIFY_CENTER);
+    gtk_label_set_max_width_chars (GTK_LABEL (body), 30);
+    gtk_box_append (GTK_BOX (box), body);
+    view->phone_hint = gtk_label_new (NULL);
+    gtk_label_set_wrap (GTK_LABEL (view->phone_hint), TRUE);
+    gtk_label_set_justify (GTK_LABEL (view->phone_hint), GTK_JUSTIFY_CENTER);
+    gtk_label_set_max_width_chars (GTK_LABEL (view->phone_hint), 30);
+    gtk_widget_add_css_class (view->phone_hint, "dim-label");
+    gtk_box_append (GTK_BOX (box), view->phone_hint);
+    gtk_widget_set_margin_top (box, 12);
+    gtk_widget_set_margin_bottom (box, 12);
+    gtk_widget_set_margin_start (box, 12);
+    gtk_widget_set_margin_end (box, 12);
+    gtk_popover_set_child (GTK_POPOVER (popover), box);
+    gtk_popover_set_position (GTK_POPOVER (popover), GTK_POS_TOP);
+    gtk_menu_button_set_popover (GTK_MENU_BUTTON (button), popover);
+
+    return button;
+}
+
 static void
 view_sync (View *view)
 {
@@ -2367,6 +2495,13 @@ view_sync (View *view)
     fill_card (self_card, "computer-symbolic", self_name, self_subtitle,
                here != NULL ? _("Ready to receive") : _("LocalSend isn't running"));
     card_face (self_card)->unavailable = here == NULL;
+    if (view->phone_hint != NULL)
+    {
+        g_autofree char *hint = here != NULL ? g_strdup_printf (_("This computer shows up there as “%s”."), self_name)
+                                             : g_strdup (_("LocalSend isn't running on this computer yet."));
+
+        gtk_label_set_text (GTK_LABEL (view->phone_hint), hint);
+    }
     update_card_transfer (view, self_card, view->here_key);
 
     /* Faces for devices that went */
@@ -2544,6 +2679,7 @@ view_new (GPtrArray *preset)
 
     /* The bar: what is picked, and sending to it */
     gtk_widget_add_css_class (bar, "localsend-bar");
+    gtk_box_append (GTK_BOX (bar), new_phone_button (view));
     view->hint = gtk_label_new (NULL);
     gtk_label_set_ellipsize (GTK_LABEL (view->hint), PANGO_ELLIPSIZE_END);
     gtk_label_set_xalign (GTK_LABEL (view->hint), 0);
@@ -2560,6 +2696,7 @@ view_new (GPtrArray *preset)
     g_signal_connect_swapped (view->send_button, "clicked", G_CALLBACK (on_send_clicked), view);
     gtk_box_append (GTK_BOX (bar), view->send_button);
     gtk_box_append (GTK_BOX (outer), bar);
+    view->bar = g_object_ref (bar);
 
     adw_toast_overlay_set_child (ADW_TOAST_OVERLAY (overlay), outer);
 
@@ -2748,6 +2885,17 @@ nautilus_localsend_page_set_shown (NautilusWindowSlot *slot,
         g_set_weak_pointer (&page->previous, visible != NULL ? visible : vbox);
         g_set_object (&page->location, nautilus_window_slot_get_location (slot));
         page->page = view_new (NULL);
+        {
+            /* Its phone button, hint and Send go in the tab's bottom bar. */
+            View *view = g_object_get_data (G_OBJECT (page->page), "mako-localsend-view");
+            GtkWidget *bottom = nautilus_window_slot_get_bottom_bar (slot);
+
+            if (bottom != NULL)
+            {
+                gtk_box_remove (GTK_BOX (gtk_widget_get_parent (view->bar)), view->bar);
+                nautilus_bottom_bar_set_page_bar (NAUTILUS_BOTTOM_BAR (bottom), view->bar);
+            }
+        }
         gtk_stack_add_child (GTK_STACK (stack), page->page);
         gtk_stack_set_visible_child (GTK_STACK (stack), page->page);
         gtk_widget_grab_focus (GTK_WIDGET (((View *) g_object_get_data (G_OBJECT (page->page),
@@ -2758,6 +2906,14 @@ nautilus_localsend_page_set_shown (NautilusWindowSlot *slot,
         GtkWidget *back = page->previous != NULL && gtk_widget_get_parent (page->previous) == stack
                           ? page->previous : vbox;
 
+        View *view = g_object_get_data (G_OBJECT (page->page), "mako-localsend-view");
+        GtkWidget *bottom = nautilus_window_slot_get_bottom_bar (slot);
+
+        if (bottom != NULL &&
+            nautilus_bottom_bar_get_page_bar (NAUTILUS_BOTTOM_BAR (bottom)) == view->bar)
+        {
+            nautilus_bottom_bar_set_page_bar (NAUTILUS_BOTTOM_BAR (bottom), NULL);
+        }
         gtk_stack_set_visible_child (GTK_STACK (stack), back);
         gtk_stack_remove (GTK_STACK (stack), page->page);
         page->page = NULL;

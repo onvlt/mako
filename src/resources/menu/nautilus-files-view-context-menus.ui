@@ -247,6 +247,11 @@
         <attribute name="action">view.send-to-device</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
+      <submenu>
+        <attribute name="label" translatable="yes">_Google Drive</attribute>
+        <attribute name="nautilus-menu-item">gdrive-submenu</attribute>
+        <section id="gdrive-submenu-section"/>
+      </submenu>
       <item>
         <attribute name="label" translatable="yes">Mo_ve to Trash</attribute>
         <attribute name="action">view.move-to-trash</attribute>

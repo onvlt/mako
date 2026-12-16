@@ -561,7 +561,7 @@ nautilus_grid_view_init (NautilusGridView *self)
     gtk_widget_add_css_class (GTK_WIDGET (self), "nautilus-grid-view");
 
     set_captions_from_preferences (self);
-    g_signal_connect_object (nautilus_flier_settings (), "changed::density",
+    g_signal_connect_object (nautilus_labels_get (), "density-icons-changed",
                              G_CALLBACK (on_captions_preferences_changed), self, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_icon_view_preferences,
                              "changed::" NAUTILUS_PREFERENCES_ICON_VIEW_CAPTIONS,
