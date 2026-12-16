@@ -36,6 +36,15 @@ struct _NautilusViewModel
     GHashTable *directory_reverse_map;
 
     GtkFilterListModel *root_filter_model;
+    /* Folded groups: the top-level items of a folded group are filtered out
+     * but one, the "stub", which keeps the group's heading. */
+    GtkFilterListModel *collapse_model;
+    GtkCustomFilter *collapse_filter;
+    NautilusGroupKeyFunc group_key_func;
+    gpointer group_key_data;
+    GHashTable *collapsed;      /* group keys, folded */
+    GHashTable *stubs;          /* group key -> NautilusViewItem */
+    guint refold_id;
     GtkTreeListModel *tree_model;
     GtkSortListModel *sort_model;
     GtkSelectionModel *selection_model;
@@ -44,6 +53,12 @@ struct _NautilusViewModel
     gboolean expand_as_a_tree;
     GList *cut_files;
 };
+
+static void on_root_items_changed (GListModel        *model,
+                                   guint              position,
+                                   guint              removed,
+                                   guint              added,
+                                   NautilusViewModel *self);
 
 static inline GListStore *
 get_directory_store (NautilusViewModel *self,
@@ -119,11 +134,31 @@ nautilus_view_model_section_model_init (GtkSectionModelInterface *iface)
 }
 
 static gboolean
+folding (NautilusViewModel *self)
+{
+    return self->collapsed != NULL && g_hash_table_size (self->collapsed) > 0;
+}
+
+static gboolean
+is_stub_at (NautilusViewModel *self,
+            guint              position)
+{
+    g_autoptr (GtkTreeListRow) row = g_list_model_get_item (G_LIST_MODEL (self), position);
+    g_autoptr (NautilusViewItem) item = row != NULL ? gtk_tree_list_row_get_item (row) : NULL;
+
+    return item != NULL && nautilus_view_item_get_group_stub (item);
+}
+
+static gboolean
 nautilus_view_model_is_selected (GtkSelectionModel *model,
                                  guint              position)
 {
     NautilusViewModel *self = NAUTILUS_VIEW_MODEL (model);
 
+    if (folding (self) && is_stub_at (self, position))
+    {
+        return FALSE;
+    }
     return gtk_selection_model_is_selected (self->selection_model, position);
 }
 
@@ -133,8 +168,27 @@ nautilus_view_model_get_selection_in_range (GtkSelectionModel *model,
                                             guint              n_items)
 {
     NautilusViewModel *self = NAUTILUS_VIEW_MODEL (model);
+    GtkBitset *selection = gtk_selection_model_get_selection_in_range (self->selection_model, pos, n_items);
 
-    return gtk_selection_model_get_selection_in_range (self->selection_model, pos, n_items);
+    /* A folded group's stub is never selected, whatever selected it (Select
+     * All, a range): the files acted on are the ones you can see. */
+    if (folding (self) && !gtk_bitset_is_empty (selection))
+    {
+        g_autoptr (GtkBitset) stubs = gtk_bitset_new_empty ();
+        GtkBitsetIter iter;
+        guint i;
+
+        for (gboolean ok = gtk_bitset_iter_init_first (&iter, selection, &i); ok;
+             ok = gtk_bitset_iter_next (&iter, &i))
+        {
+            if (is_stub_at (self, i))
+            {
+                gtk_bitset_add (stubs, i);
+            }
+        }
+        gtk_bitset_subtract (selection, stubs);
+    }
+    return selection;
 }
 
 static gboolean
@@ -233,6 +287,15 @@ dispose (GObject *object)
     }
 
     g_clear_object (&self->tree_model);
+    g_clear_handle_id (&self->refold_id, g_source_remove);
+    if (self->root_filter_model != NULL)
+    {
+        g_signal_handlers_disconnect_by_func (self->root_filter_model, on_root_items_changed, self);
+    }
+    g_clear_object (&self->collapse_model);
+    g_clear_object (&self->collapse_filter);
+    g_clear_pointer (&self->stubs, g_hash_table_unref);
+    g_clear_pointer (&self->collapsed, g_hash_table_unref);
     g_clear_object (&self->root_filter_model);
 
     G_OBJECT_CLASS (nautilus_view_model_parent_class)->dispose (object);
@@ -350,6 +413,138 @@ create_model_func (GObject           *item,
     return G_LIST_MODEL (filter_model);
 }
 
+static gboolean
+collapse_match (gpointer item,
+                gpointer user_data)
+{
+    NautilusViewModel *self = user_data;
+    NautilusViewItem *view_item = item;
+    g_autofree char *key = NULL;
+    NautilusViewItem *stub;
+
+    if (!folding (self) || self->group_key_func == NULL)
+    {
+        nautilus_view_item_set_group_stub (view_item, FALSE);
+        return TRUE;
+    }
+    key = self->group_key_func (nautilus_view_item_get_file (view_item), self->group_key_data);
+    if (key == NULL || !g_hash_table_contains (self->collapsed, key))
+    {
+        nautilus_view_item_set_group_stub (view_item, FALSE);
+        return TRUE;
+    }
+    stub = g_hash_table_lookup (self->stubs, key);
+    if (stub == NULL)
+    {
+        g_hash_table_insert (self->stubs, g_steal_pointer (&key), g_object_ref (view_item));
+        stub = view_item;
+    }
+    nautilus_view_item_set_group_stub (view_item, stub == view_item);
+    return stub == view_item;
+}
+
+static void
+refold (NautilusViewModel *self)
+{
+    GHashTableIter iter;
+    gpointer stub;
+
+    g_clear_handle_id (&self->refold_id, g_source_remove);
+    g_hash_table_iter_init (&iter, self->stubs);
+    while (g_hash_table_iter_next (&iter, NULL, &stub))
+    {
+        nautilus_view_item_set_group_stub (stub, FALSE);
+    }
+    g_hash_table_remove_all (self->stubs);
+    if (!folding (self))
+    {
+        /* Nothing folded: no filter to run on every file. */
+        gtk_filter_list_model_set_filter (self->collapse_model, NULL);
+    }
+    else if (gtk_filter_list_model_get_filter (self->collapse_model) == NULL)
+    {
+        gtk_filter_list_model_set_filter (self->collapse_model, GTK_FILTER (self->collapse_filter));
+    }
+    else
+    {
+        gtk_filter_changed (GTK_FILTER (self->collapse_filter), GTK_FILTER_CHANGE_DIFFERENT);
+    }
+}
+
+static gboolean
+refold_idle (gpointer user_data)
+{
+    NautilusViewModel *self = user_data;
+
+    self->refold_id = 0;
+    refold (self);
+    return G_SOURCE_REMOVE;
+}
+
+/* A stub that went away (deleted, filtered) took its group's heading with
+ * it: pick new stubs. */
+static void
+on_root_items_changed (GListModel        *model,
+                       guint              position,
+                       guint              removed,
+                       guint              added,
+                       NautilusViewModel *self)
+{
+    if (removed > 0 && folding (self) && self->refold_id == 0)
+    {
+        self->refold_id = g_idle_add (refold_idle, self);
+    }
+}
+
+void
+nautilus_view_model_set_group_folding (NautilusViewModel    *self,
+                                       NautilusGroupKeyFunc  key_func,
+                                       gpointer              key_data,
+                                       GHashTable           *collapsed)
+{
+    gboolean was_folding = folding (self) || g_hash_table_size (self->stubs) > 0;
+    GHashTableIter iter;
+    gpointer key;
+
+    self->group_key_func = key_func;
+    self->group_key_data = key_data;
+    /* A copy: the caller's set changes under us (emptied when the grouping
+     * changes), which would hide that something was folded. */
+    g_clear_pointer (&self->collapsed, g_hash_table_unref);
+    if (collapsed != NULL && g_hash_table_size (collapsed) > 0)
+    {
+        self->collapsed = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+        g_hash_table_iter_init (&iter, collapsed);
+        while (g_hash_table_iter_next (&iter, &key, NULL))
+        {
+            g_hash_table_add (self->collapsed, g_strdup (key));
+        }
+    }
+    if (was_folding || folding (self))
+    {
+        refold (self);
+    }
+}
+
+guint
+nautilus_view_model_count_group (NautilusViewModel *self,
+                                 const char        *key)
+{
+    GListModel *roots = G_LIST_MODEL (self->root_filter_model);
+    guint n = g_list_model_get_n_items (roots);
+    guint count = 0;
+
+    for (guint i = 0; i < n && self->group_key_func != NULL; i++)
+    {
+        g_autoptr (NautilusViewItem) item = g_list_model_get_item (roots, i);
+        g_autofree char *item_key = self->group_key_func (nautilus_view_item_get_file (item),
+                                                          self->group_key_data);
+
+        count += g_strcmp0 (item_key, key) == 0;
+    }
+    return count;
+}
+
 static void
 constructed (GObject *object)
 {
@@ -359,7 +554,11 @@ constructed (GObject *object)
 
     self->root_filter_model = gtk_filter_list_model_new (G_LIST_MODEL (g_list_store_new (NAUTILUS_TYPE_VIEW_ITEM)), NULL);
 
-    self->tree_model = gtk_tree_list_model_new (g_object_ref (G_LIST_MODEL (self->root_filter_model)),
+    self->stubs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_object_unref);
+    self->collapse_filter = gtk_custom_filter_new (collapse_match, self, NULL);
+    self->collapse_model = gtk_filter_list_model_new (g_object_ref (G_LIST_MODEL (self->root_filter_model)), NULL);
+    g_signal_connect (self->root_filter_model, "items-changed", G_CALLBACK (on_root_items_changed), self);
+    self->tree_model = gtk_tree_list_model_new (g_object_ref (G_LIST_MODEL (self->collapse_model)),
                                                 FALSE, FALSE,
                                                 (GtkTreeListModelCreateModelFunc) create_model_func,
                                                 self, NULL);

@@ -33,6 +33,7 @@
 #include "nautilus-file.h"
 #include "nautilus-files-view.h"
 #include "nautilus-global-preferences.h"
+#include "nautilus-grid-view.h"
 #include "nautilus-graph.h"
 #include "nautilus-enums.h"
 #include "nautilus-icon-info.h"
@@ -87,6 +88,7 @@ struct _NautilusColumns
     gboolean enabled;
     gboolean tree;
     gboolean graph;
+    gboolean compact;       /* the grid as a horizontal list */
     guint mode;
     gboolean flat;
     double wheel_amount;
@@ -1061,7 +1063,7 @@ compute_mode (NautilusColumns *self)
 
     if (view != NULL && nautilus_files_view_get_view_id (view) == NAUTILUS_VIEW_GRID_ID)
     {
-        return NAUTILUS_COLUMNS_MODE_GRID;
+        return self->compact ? NAUTILUS_COLUMNS_MODE_COMPACT : NAUTILUS_COLUMNS_MODE_GRID;
     }
 
     if (self->graph && self->slot != NULL &&
@@ -1123,6 +1125,10 @@ on_view_changed (NautilusColumns *self)
     {
         GObject *base = G_OBJECT (nautilus_files_view_get_private_list_base (view));
 
+        if (NAUTILUS_IS_GRID_VIEW (base))
+        {
+            nautilus_grid_view_set_compact (NAUTILUS_GRID_VIEW (base), self->compact);
+        }
         if (base != NULL && base != self->watched_base)
         {
             g_set_weak_pointer (&self->watched_base, base);
@@ -1145,9 +1151,10 @@ nautilus_columns_set_mode (NautilusColumns *self,
                            guint            mode)
 {
     NautilusFilesView *view = files_view (self);
-    guint view_id = mode == NAUTILUS_COLUMNS_MODE_GRID ? NAUTILUS_VIEW_GRID_ID : NAUTILUS_VIEW_LIST_ID;
+    guint view_id = mode == NAUTILUS_COLUMNS_MODE_GRID || mode == NAUTILUS_COLUMNS_MODE_COMPACT
+                    ? NAUTILUS_VIEW_GRID_ID : NAUTILUS_VIEW_LIST_ID;
 
-    g_return_if_fail (mode >= NAUTILUS_COLUMNS_MODE_LIST && mode <= NAUTILUS_COLUMNS_MODE_GRAPH);
+    g_return_if_fail (mode >= NAUTILUS_COLUMNS_MODE_LIST && mode <= NAUTILUS_COLUMNS_MODE_COMPACT);
 
     if (view == NULL)
     {
@@ -1161,7 +1168,12 @@ nautilus_columns_set_mode (NautilusColumns *self,
     self->enabled = mode == NAUTILUS_COLUMNS_MODE_COLUMNS;
     self->tree = mode == NAUTILUS_COLUMNS_MODE_TREE;
     self->graph = mode == NAUTILUS_COLUMNS_MODE_GRAPH;
+    self->compact = mode == NAUTILUS_COLUMNS_MODE_COMPACT;
     /* New tabs start this way. */
+    if (g_settings_get_boolean (flier, "compact-view") != self->compact)
+    {
+        g_settings_set_boolean (flier, "compact-view", self->compact);
+    }
     if (g_settings_get_boolean (flier, "graph-view") != self->graph)
     {
         g_settings_set_boolean (flier, "graph-view", self->graph);
@@ -1334,7 +1346,7 @@ nautilus_columns_step (NautilusColumns *self,
         }
     }
 
-    if (mode == NAUTILUS_COLUMNS_MODE_GRAPH)
+    if (mode == NAUTILUS_COLUMNS_MODE_GRAPH || mode == NAUTILUS_COLUMNS_MODE_COMPACT)
     {
         return;
     }
@@ -1351,9 +1363,15 @@ static void
 step_view (NautilusColumns *self,
            int              direction)
 {
-    guint last = nautilus_graph_enabled () ? NAUTILUS_COLUMNS_MODE_GRAPH : NAUTILUS_COLUMNS_MODE_GRID;
-    guint mode = CLAMP ((int) self->mode + (direction > 0 ? 1 : -1),
-                        NAUTILUS_COLUMNS_MODE_LIST, (int) last);
+    int step = direction > 0 ? 1 : -1;
+    guint mode = CLAMP ((int) self->mode + step,
+                        NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_COMPACT);
+
+    if (mode == NAUTILUS_COLUMNS_MODE_GRAPH && !nautilus_graph_enabled ())
+    {
+        /* Over the graph, when it's off. */
+        mode += step;
+    }
 
     if (files_view (self) != NULL && mode != self->mode)
     {
@@ -2093,6 +2111,7 @@ nautilus_columns_init (NautilusColumns *self)
     self->tree = !self->enabled && g_settings_get_boolean (nautilus_flier_settings (), "tree-view");
     self->graph = !self->enabled && !self->tree && nautilus_graph_enabled () &&
                   g_settings_get_boolean (nautilus_flier_settings (), "graph-view");
+    self->compact = g_settings_get_boolean (nautilus_flier_settings (), "compact-view");
     self->mode = self->graph ? NAUTILUS_COLUMNS_MODE_GRAPH : self->enabled ? NAUTILUS_COLUMNS_MODE_COLUMNS :
                  self->tree ? NAUTILUS_COLUMNS_MODE_TREE : NAUTILUS_COLUMNS_MODE_LIST;
 }
@@ -2165,7 +2184,7 @@ nautilus_columns_class_init (NautilusColumnsClass *klass)
     G_OBJECT_CLASS (klass)->get_property = nautilus_columns_get_property;
 
     properties[PROP_MODE] = g_param_spec_uint ("mode", NULL, NULL,
-                                               NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_GRAPH,
+                                               NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_COMPACT,
                                                NAUTILUS_COLUMNS_MODE_LIST,
                                                G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
     properties[PROP_FLAT] = g_param_spec_boolean ("flat", NULL, NULL, FALSE,

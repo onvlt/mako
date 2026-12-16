@@ -15,6 +15,18 @@ G_DECLARE_FINAL_TYPE (NautilusViewModel, nautilus_view_model, NAUTILUS, VIEW_MOD
 NautilusViewModel * nautilus_view_model_new (gboolean single_selection);
 
 GtkFilter *nautilus_view_model_get_filter (NautilusViewModel *self);
+
+/* Folding groups: @key_func names an item's group (a new string); the
+ * groups whose names are in @collapsed (a set) show their heading only. */
+typedef char *(*NautilusGroupKeyFunc) (NautilusFile *file,
+                                       gpointer      data);
+void nautilus_view_model_set_group_folding (NautilusViewModel    *self,
+                                            NautilusGroupKeyFunc  key_func,
+                                            gpointer              key_data,
+                                            GHashTable           *collapsed);
+/* How many top-level items a group has, folded or not. */
+guint nautilus_view_model_count_group (NautilusViewModel *self,
+                                       const char        *key);
 void nautilus_view_model_set_filter (NautilusViewModel *self,
                                      GtkFilter         *filter);
 gboolean nautilus_view_model_get_single_selection (NautilusViewModel *self);

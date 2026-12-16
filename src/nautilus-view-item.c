@@ -14,6 +14,7 @@ struct _NautilusViewItem
     gboolean is_cut;
     gboolean drag_accept;
     gboolean loading;
+    gboolean group_stub;   /* stands in, unseen, for a folded group */
     NautilusFile *file;
     GtkWidget *item_ui;
 };
@@ -27,6 +28,7 @@ enum
     PROP_IS_CUT,
     PROP_DRAG_ACCEPT,
     PROP_LOADING,
+    PROP_GROUP_STUB,
     N_PROPS
 };
 
@@ -85,6 +87,12 @@ nautilus_view_item_get_property (GObject    *object,
         case PROP_DRAG_ACCEPT:
         {
             g_value_set_boolean (value, self->drag_accept);
+        }
+        break;
+
+        case PROP_GROUP_STUB:
+        {
+            g_value_set_boolean (value, self->group_stub);
         }
         break;
 
@@ -169,6 +177,8 @@ nautilus_view_item_class_init (NautilusViewItemClass *klass)
                                                  "", "",
                                                  NAUTILUS_TYPE_FILE,
                                                  G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+    properties[PROP_GROUP_STUB] = g_param_spec_boolean ("group-stub", NULL, NULL, FALSE,
+                                                        G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
     properties[PROP_LOADING] = g_param_spec_boolean ("loading", NULL, NULL,
                                                      FALSE,
                                                      G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
@@ -261,4 +271,27 @@ nautilus_view_item_file_changed (NautilusViewItem *self)
     g_return_if_fail (NAUTILUS_IS_VIEW_ITEM (self));
 
     g_signal_emit (self, signals[FILE_CHANGED], 0);
+}
+
+/* A folded group keeps one row so its heading stays; that row is this item,
+ * drawn as nothing and never part of the selection. */
+gboolean
+nautilus_view_item_get_group_stub (NautilusViewItem *self)
+{
+    g_return_val_if_fail (NAUTILUS_IS_VIEW_ITEM (self), FALSE);
+
+    return self->group_stub;
+}
+
+void
+nautilus_view_item_set_group_stub (NautilusViewItem *self,
+                                   gboolean          stub)
+{
+    g_return_if_fail (NAUTILUS_IS_VIEW_ITEM (self));
+
+    if (self->group_stub != stub)
+    {
+        self->group_stub = stub;
+        g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_GROUP_STUB]);
+    }
 }

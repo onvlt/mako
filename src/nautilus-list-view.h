@@ -26,5 +26,8 @@ void nautilus_list_view_refresh_visible_columns (NautilusListView *self);
 /* Headings over the groups, when the view's items are grouped. */
 void nautilus_list_view_set_group_by (NautilusListView *self,
                                       NautilusGroupBy   group_by);
+/* Folds the group named @key to its heading, or opens it again. */
+void nautilus_list_view_toggle_group (NautilusListView *self,
+                                      const char       *key);
 
 G_END_DECLS

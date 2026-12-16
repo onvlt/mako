@@ -11,6 +11,7 @@
 #include "nautilus-grid-cell.h"
 #include "nautilus-labels.h"
 #include "nautilus-list-base-private.h"
+#include "nautilus-name-cell.h"
 #include "nautilus-view-cell.h"
 #include "nautilus-view-item.h"
 #include "nautilus-view-model.h"
@@ -31,6 +32,10 @@ struct _NautilusGridView
 
     GQuark sort_attribute;
     gboolean reversed;
+
+    /* The horizontal list: names in columns, top to bottom, scrolling sideways. */
+    gboolean compact;
+    guint stripe_idle_id;
 };
 
 G_DEFINE_TYPE (NautilusGridView, nautilus_grid_view, NAUTILUS_TYPE_LIST_BASE)
@@ -327,6 +332,13 @@ real_get_icon_size (NautilusListBase *list_base_view)
 {
     NautilusGridView *self = NAUTILUS_GRID_VIEW (list_base_view);
 
+    if (self->compact)
+    {
+        /* List-sized icons: the zoom steps 16, 24, 32, 48, 64. */
+        static const guint sizes[] = { 16, 24, 32, 48, 64 };
+
+        return nautilus_density_icon_size (sizes[CLAMP (self->zoom_level, 0, 4)]);
+    }
     return nautilus_density_icon_size (get_icon_size_for_zoom_level (self->zoom_level));
 }
 
@@ -400,6 +412,7 @@ on_captions_preferences_changed (NautilusGridView *self)
 static void
 dispose (GObject *object)
 {
+    g_clear_handle_id (&NAUTILUS_GRID_VIEW (object)->stripe_idle_id, g_source_remove);
     G_OBJECT_CLASS (nautilus_grid_view_parent_class)->dispose (object);
 }
 
@@ -407,6 +420,123 @@ static void
 finalize (GObject *object)
 {
     G_OBJECT_CLASS (nautilus_grid_view_parent_class)->finalize (object);
+}
+
+/* Alternating rows in the horizontal list. GTK spreads its rows over the
+ * height, so a file's row isn't known from its position: the cells laid out
+ * are sorted by height on screen instead, and every other row is marked
+ * (the class shows only with the alternate-rows setting, see style.css). */
+static int
+compare_doubles (gconstpointer a,
+                 gconstpointer b)
+{
+    double da = *(const double *) a, db = *(const double *) b;
+
+    return (da > db) - (da < db);
+}
+
+static void
+set_class (GtkWidget  *widget,
+           const char *name,
+           gboolean    on)
+{
+    if (on)
+    {
+        gtk_widget_add_css_class (widget, name);
+    }
+    else
+    {
+        gtk_widget_remove_css_class (widget, name);
+    }
+}
+
+static gboolean
+update_stripes_idle (gpointer user_data)
+{
+    NautilusGridView *self = user_data;
+    GtkWidget *grid = GTK_WIDGET (self->view_ui);
+    g_autoptr (GArray) tops = g_array_new (FALSE, FALSE, sizeof (double));
+
+    self->stripe_idle_id = 0;
+
+    /* The rows: the distinct tops of the cells, rounded. */
+    for (GtkWidget *child = gtk_widget_get_first_child (grid); child != NULL;
+         child = gtk_widget_get_next_sibling (child))
+    {
+        graphene_rect_t bounds;
+        double top;
+        gboolean known = FALSE;
+
+        if (!self->compact || !gtk_widget_get_visible (child) ||
+            !gtk_widget_compute_bounds (child, grid, &bounds))
+        {
+            continue;
+        }
+        top = round (bounds.origin.y);
+        for (guint i = 0; i < tops->len && !known; i++)
+        {
+            known = ABS (g_array_index (tops, double, i) - top) < 2;
+        }
+        if (!known)
+        {
+            g_array_append_val (tops, top);
+        }
+    }
+    g_array_sort (tops, compare_doubles);
+
+    for (GtkWidget *child = gtk_widget_get_first_child (grid); child != NULL;
+         child = gtk_widget_get_next_sibling (child))
+    {
+        graphene_rect_t bounds;
+        gboolean odd = FALSE;
+        gboolean start = TRUE;
+        gboolean end = TRUE;
+
+        if (self->compact && gtk_widget_get_visible (child) &&
+            gtk_widget_compute_bounds (child, grid, &bounds))
+        {
+            for (guint i = 0; i < tops->len; i++)
+            {
+                if (ABS (g_array_index (tops, double, i) - round (bounds.origin.y)) < 2)
+                {
+                    odd = i % 2 == 1;
+                    break;
+                }
+            }
+            /* A band's ends: no cell of the same row to the left, or to the
+             * right. (A neighbour not laid out sits off screen, and so does
+             * the end rounded for it.) */
+            for (GtkWidget *other = gtk_widget_get_first_child (grid);
+                 odd && other != NULL && (start || end);
+                 other = gtk_widget_get_next_sibling (other))
+            {
+                graphene_rect_t other_bounds;
+
+                if (other == child || !gtk_widget_get_visible (other) ||
+                    !gtk_widget_compute_bounds (other, grid, &other_bounds) ||
+                    ABS (round (other_bounds.origin.y) - round (bounds.origin.y)) >= 2)
+                {
+                    continue;
+                }
+                start = start && other_bounds.origin.x > bounds.origin.x;
+                end = end && other_bounds.origin.x < bounds.origin.x;
+            }
+        }
+        set_class (child, "stripe-odd", odd);
+        set_class (child, "stripe-start", odd && start);
+        set_class (child, "stripe-end", odd && end);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/* After GTK has laid the cells out: a low idle runs after the frame. */
+static void
+queue_stripes (NautilusGridView *self)
+{
+    if (self->stripe_idle_id == 0)
+    {
+        self->stripe_idle_id = g_idle_add_full (G_PRIORITY_LOW, update_stripes_idle, self, NULL);
+    }
 }
 
 static void
@@ -422,6 +552,10 @@ bind_cell (GtkSignalListItemFactory *factory,
     g_return_if_fail (item != NULL);
 
     nautilus_view_item_set_item_ui (item, cell);
+    if (NAUTILUS_GRID_VIEW (user_data)->compact)
+    {
+        queue_stripes (NAUTILUS_GRID_VIEW (user_data));
+    }
 
     if (nautilus_view_cell_once (NAUTILUS_VIEW_CELL (cell)))
     {
@@ -431,8 +565,16 @@ bind_cell (GtkSignalListItemFactory *factory,
          * that's why we need to complete the widget setup process here, on the
          * first time ::bind is emitted. */
         parent = gtk_widget_get_parent (cell);
-        gtk_widget_set_halign (parent, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign (parent, GTK_ALIGN_START);
+        if (NAUTILUS_IS_NAME_CELL (cell))
+        {
+            gtk_widget_set_halign (parent, GTK_ALIGN_FILL);
+            gtk_widget_set_valign (parent, GTK_ALIGN_CENTER);
+        }
+        else
+        {
+            gtk_widget_set_halign (parent, GTK_ALIGN_CENTER);
+            gtk_widget_set_valign (parent, GTK_ALIGN_START);
+        }
     }
 }
 
@@ -482,6 +624,139 @@ setup_cell (GtkSignalListItemFactory *factory,
 }
 
 static void
+size_compact_cell (GtkWidget  *cell,
+                   GParamSpec *pspec,
+                   gpointer    user_data)
+{
+    guint icon_size = 0;
+
+    g_object_get (cell, "icon-size", &icon_size, NULL);
+    gtk_widget_set_size_request (cell, 230 + 2 * (int) icon_size, -1);
+}
+
+static void
+setup_compact_cell (GtkSignalListItemFactory *factory,
+                    GtkListItem              *listitem,
+                    gpointer                  user_data)
+{
+    NautilusGridView *self = NAUTILUS_GRID_VIEW (user_data);
+    NautilusViewCell *cell = nautilus_name_cell_new (NAUTILUS_LIST_BASE (self));
+    GObject *label = gtk_widget_get_template_child (GTK_WIDGET (cell), NAUTILUS_TYPE_NAME_CELL, "label");
+    GtkExpression *expression;
+
+    gtk_list_item_set_child (listitem, GTK_WIDGET (cell));
+    setup_cell_common (G_OBJECT (listitem), cell);
+    setup_cell_hover_inner_target (cell, nautilus_name_cell_get_content (NAUTILUS_NAME_CELL (cell)));
+    gtk_tree_expander_set_hide_expander (nautilus_name_cell_get_expander (NAUTILUS_NAME_CELL (cell)), TRUE);
+    /* A long name would widen its whole column: it shortens instead. */
+    if (GTK_IS_LABEL (label))
+    {
+        /* The column takes the cells' smallest width: a name keeps room. */
+        gtk_label_set_width_chars (GTK_LABEL (label), 18);
+        gtk_label_set_max_width_chars (GTK_LABEL (label), 28);
+    }
+    g_object_bind_property (self, "icon-size", cell, "icon-size", G_BINDING_SYNC_CREATE);
+    /* GTK lays a horizontal grid's columns out at the cells' smallest width,
+     * which for a name that can shorten is just "…": a set width instead. */
+    g_signal_connect (cell, "notify::icon-size", G_CALLBACK (size_compact_cell), NULL);
+    size_compact_cell (GTK_WIDGET (cell), NULL, NULL);
+
+    expression = gtk_property_expression_new (GTK_TYPE_LIST_ITEM, NULL, "item");
+    expression = gtk_property_expression_new (GTK_TYPE_TREE_LIST_ROW, expression, "item");
+    expression = gtk_property_expression_new (NAUTILUS_TYPE_VIEW_ITEM, expression, "file");
+    expression = gtk_property_expression_new (NAUTILUS_TYPE_FILE, expression, "a11y-name");
+    gtk_expression_bind (expression, listitem, "accessible-label", listitem);
+}
+
+static GtkListItemFactory *
+make_factory (NautilusGridView *self)
+{
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new ();
+
+    g_signal_connect (factory, "setup",
+                      self->compact ? G_CALLBACK (setup_compact_cell) : G_CALLBACK (setup_cell), self);
+    g_signal_connect (factory, "bind", G_CALLBACK (bind_cell), self);
+    g_signal_connect (factory, "unbind", G_CALLBACK (unbind_cell), self);
+    return factory;
+}
+
+/* In the horizontal list the wheel's up and down scroll sideways. */
+static gboolean
+on_compact_scroll (GtkEventControllerScroll *controller,
+                   double                    dx,
+                   double                    dy,
+                   NautilusGridView         *self)
+{
+    GdkModifierType state = gtk_event_controller_get_current_event_state (GTK_EVENT_CONTROLLER (controller));
+    GtkWidget *scrolled_window = nautilus_list_base_get_scrolled_window (NAUTILUS_LIST_BASE (self));
+    GtkAdjustment *adjustment;
+    double step;
+
+    /* Ctrl and Alt (size, views) belong to others. */
+    if (!self->compact || (state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) != 0)
+    {
+        return GDK_EVENT_PROPAGATE;
+    }
+    /* Up and down, and sideways (touchpads, Shift), all go sideways. */
+    dy = ABS (dy) >= ABS (dx) ? dy : dx;
+    if (dy == 0)
+    {
+        return GDK_EVENT_STOP;
+    }
+    adjustment = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (scrolled_window));
+    step = gtk_event_controller_scroll_get_unit (controller) == GDK_SCROLL_UNIT_WHEEL
+           ? MAX (48.0, gtk_adjustment_get_page_size (adjustment) / 6.0) * dy
+           : dy;
+    gtk_adjustment_set_value (adjustment, gtk_adjustment_get_value (adjustment) + step);
+    return GDK_EVENT_STOP;
+}
+
+/* The horizontal list: the files go down a column and on into the next,
+ * and the view scrolls sideways. */
+void
+nautilus_grid_view_set_compact (NautilusGridView *self,
+                                gboolean          compact)
+{
+    g_autoptr (GtkListItemFactory) factory = NULL;
+    GtkWidget *scrolled_window = nautilus_list_base_get_scrolled_window (NAUTILUS_LIST_BASE (self));
+
+    g_return_if_fail (NAUTILUS_IS_GRID_VIEW (self));
+
+    compact = !!compact;
+    if (self->compact == compact)
+    {
+        return;
+    }
+    self->compact = compact;
+
+    factory = make_factory (self);
+    gtk_orientable_set_orientation (GTK_ORIENTABLE (self->view_ui),
+                                    compact ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL);
+    /* As many rows as fit the height. */
+    gtk_grid_view_set_max_columns (self->view_ui, compact ? 256 : 20);
+    gtk_grid_view_set_factory (self->view_ui, factory);
+    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scrolled_window),
+                                    GTK_POLICY_AUTOMATIC,
+                                    compact ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
+    if (compact)
+    {
+        gtk_widget_add_css_class (GTK_WIDGET (self), "compact-list");
+    }
+    else
+    {
+        gtk_widget_remove_css_class (GTK_WIDGET (self), "compact-list");
+    }
+    g_object_notify (G_OBJECT (self), "icon-size");
+    queue_stripes (self);
+}
+
+gboolean
+nautilus_grid_view_get_compact (NautilusGridView *self)
+{
+    return self->compact;
+}
+
+static void
 on_model_changed (NautilusGridView *self)
 {
     NautilusViewModel *model = nautilus_list_base_get_model (NAUTILUS_LIST_BASE (self));
@@ -497,15 +772,9 @@ on_model_changed (NautilusGridView *self)
 static GtkGridView *
 create_view_ui (NautilusGridView *self)
 {
-    GtkListItemFactory *factory;
     GtkWidget *widget;
 
-    factory = gtk_signal_list_item_factory_new ();
-    g_signal_connect (factory, "setup", G_CALLBACK (setup_cell), self);
-    g_signal_connect (factory, "bind", G_CALLBACK (bind_cell), self);
-    g_signal_connect (factory, "unbind", G_CALLBACK (unbind_cell), self);
-
-    widget = gtk_grid_view_new (NULL, factory);
+    widget = gtk_grid_view_new (NULL, make_factory (self));
 
     /* We don't use the built-in child activation feature for clicks because it
      * doesn't fill all our needs nor does it match our expected behavior.
@@ -572,8 +841,20 @@ nautilus_grid_view_init (NautilusGridView *self)
 
     self->view_ui = create_view_ui (self);
     nautilus_list_base_setup_gestures (NAUTILUS_LIST_BASE (self));
+    {
+        GtkEventController *scroll = gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+
+        gtk_event_controller_set_propagation_phase (scroll, GTK_PHASE_CAPTURE);
+        g_signal_connect (scroll, "scroll", G_CALLBACK (on_compact_scroll), self);
+        gtk_widget_add_controller (scrolled_window, scroll);
+    }
 
     g_signal_connect_swapped (self, "notify::model", G_CALLBACK (on_model_changed), self);
+    /* Sideways scrolling brings new cells, a new size other rows. */
+    g_signal_connect_object (gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (scrolled_window)),
+                             "changed", G_CALLBACK (queue_stripes), self, G_CONNECT_SWAPPED);
+    g_signal_connect_object (gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (scrolled_window)),
+                             "value-changed", G_CALLBACK (queue_stripes), self, G_CONNECT_SWAPPED);
 
     gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scrolled_window),
                                    GTK_WIDGET (self->view_ui));

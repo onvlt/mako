@@ -25,10 +25,13 @@ typedef enum
     NAUTILUS_COLUMNS_MODE_COLUMNS,
     NAUTILUS_COLUMNS_MODE_GRID,
     NAUTILUS_COLUMNS_MODE_GRAPH,
+    /* The grid view laid out as a horizontal list. */
+    NAUTILUS_COLUMNS_MODE_COMPACT,
 } NautilusColumnsMode;
 
 GtkWidget *nautilus_columns_new         (NautilusWindowSlot *slot);
-/* The "mode" property: list, tree, columns, grid or graph, the order of Alt+1 to 5. */
+/* The "mode" property: list, tree, columns, grid, graph or horizontal list,
+ * the order of Alt+1 to 6. */
 guint      nautilus_columns_get_mode    (NautilusColumns    *self);
 void       nautilus_columns_set_mode    (NautilusColumns    *self,
                                          guint               mode);

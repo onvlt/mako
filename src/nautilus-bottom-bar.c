@@ -225,7 +225,7 @@ nautilus_bottom_bar_handle_event (NautilusBottomBar     *self,
 static const char *const mode_icons[] =
 {
     "view-list-symbolic", "view-list-bullet-symbolic", "view-columns-symbolic", "view-grid-symbolic",
-    "mako-view-graph-symbolic",
+    "mako-view-graph-symbolic", "mako-view-hlist-symbolic",
 };
 
 /* The views button shows the tab's view. */
@@ -408,6 +408,7 @@ build_views_popover (void)
     append_item (views, _("_Tree"), "win.view-mode(uint32 2)");
     append_item (views, _("_Columns"), "win.view-mode(uint32 3)");
     append_item (views, _("_Grid"), "win.view-mode(uint32 4)");
+    append_item (views, _("_Horizontal List"), "win.view-mode(uint32 6)");
     if (nautilus_graph_enabled ())
     {
         append_item (views, _("G_raph (Experimental)"), "win.view-mode(uint32 5)");

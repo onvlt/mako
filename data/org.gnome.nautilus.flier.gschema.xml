@@ -234,6 +234,11 @@
       <summary>Tree view for new tabs</summary>
       <description>Whether new tabs show the list with expandable folders. The last choice of View is remembered.</description>
     </key>
+    <key type="b" name="compact-view">
+      <default>false</default>
+      <summary>Horizontal list for new tabs</summary>
+      <description>Whether the grid choice shows files as a horizontal list: names in columns, top to bottom, scrolling sideways. The last choice of View is remembered.</description>
+    </key>
     <key type="b" name="graph-view">
       <default>false</default>
       <summary>Graph view for new tabs</summary>

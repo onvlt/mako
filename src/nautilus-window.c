@@ -29,6 +29,7 @@
 
 #include "nautilus-graph.h"
 #include "nautilus-window.h"
+#include "nautilus-list-view.h"
 
 #include <gdk/gdkkeysyms.h>
 #include <glib/gi18n.h>
@@ -2023,7 +2024,8 @@ extra_drag_drop_cb (AdwTabBar    *self,
  * default 15), "page:TITLE" and "scroll:PIXELS" for Preferences,
  * "set:KEY=VALUE" for an org.gnome.nautilus.flier key,
  * "act:ACTION" (run on the files view, so view., slot. and win. all work),
- * "select:NAME,NAME" and "size:W,H". Nothing of this exists otherwise. */
+ * "select:NAME,NAME", "size:W,H" and "fold:GROUP" (fold or open a group
+ * in the list view). Nothing of this exists otherwise. */
 
 static guint capture_timer;
 static char *capture_dir;
@@ -2582,6 +2584,15 @@ action_flier_capture (GSimpleAction *action,
             GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (scroller));
 
             gtk_adjustment_set_value (adj, gtk_adjustment_get_value (adj) + atof (command + 7));
+        }
+    }
+    else if (g_str_has_prefix (command, "fold:") && view != NULL)
+    {
+        GObject *base = G_OBJECT (nautilus_files_view_get_private_list_base (view));
+
+        if (NAUTILUS_IS_LIST_VIEW (base))
+        {
+            nautilus_list_view_toggle_group (NAUTILUS_LIST_VIEW (base), command + 5);
         }
     }
     else if (g_str_has_prefix (command, "go:") && window->active_slot != NULL)
@@ -3703,7 +3714,7 @@ action_view_mode (GSimpleAction *action,
     {
         nautilus_columns_set_mode (NAUTILUS_COLUMNS (window->mode_columns),
                                    CLAMP (g_variant_get_uint32 (value),
-                                          NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_GRAPH));
+                                          NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_COMPACT));
     }
 }
 

@@ -92,6 +92,34 @@ nautilus_view_cell_get_property (GObject    *object,
     }
 }
 
+/* A folded group's stub row: nothing to draw, no height. */
+static void
+sync_group_stub (NautilusViewCell *self)
+{
+    NautilusViewCellPrivate *priv = nautilus_view_cell_get_instance_private (self);
+
+    gboolean stub = priv->item != NULL && nautilus_view_item_get_group_stub (priv->item);
+    GtkWidget *cell = gtk_widget_get_parent (GTK_WIDGET (self));
+    GtkWidget *row = cell != NULL ? gtk_widget_get_parent (cell) : NULL;
+
+    gtk_widget_set_visible (GTK_WIDGET (self), !stub);
+    /* The list's own cell and row, too: their padding would leave a gap
+     * (see .group-stub in style.css). */
+    if (cell != NULL && row != NULL && GTK_IS_WIDGET (row))
+    {
+        if (stub)
+        {
+            gtk_widget_add_css_class (cell, "group-stub");
+            gtk_widget_add_css_class (row, "group-stub");
+        }
+        else
+        {
+            gtk_widget_remove_css_class (cell, "group-stub");
+            gtk_widget_remove_css_class (row, "group-stub");
+        }
+    }
+}
+
 static void
 nautilus_view_cell_set_property (GObject      *object,
                                  guint         prop_id,
@@ -111,7 +139,17 @@ nautilus_view_cell_set_property (GObject      *object,
 
         case PROP_ITEM:
         {
+            if (priv->item != NULL)
+            {
+                g_signal_handlers_disconnect_by_func (priv->item, sync_group_stub, self);
+            }
             g_set_object (&priv->item, g_value_get_object (value));
+            if (priv->item != NULL)
+            {
+                g_signal_connect_swapped (priv->item, "notify::group-stub",
+                                          G_CALLBACK (sync_group_stub), self);
+            }
+            sync_group_stub (self);
         }
         break;
 
@@ -146,6 +184,10 @@ nautilus_view_cell_dispose (GObject *object)
     NautilusViewCell *self = NAUTILUS_VIEW_CELL (object);
     NautilusViewCellPrivate *priv = nautilus_view_cell_get_instance_private (self);
 
+    if (priv->item != NULL)
+    {
+        g_signal_handlers_disconnect_by_func (priv->item, sync_group_stub, self);
+    }
     g_clear_object (&priv->item);
     g_clear_weak_pointer (&priv->view);
 

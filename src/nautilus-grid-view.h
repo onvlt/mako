@@ -15,5 +15,8 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (NautilusGridView, nautilus_grid_view, NAUTILUS, GRID_VIEW, NautilusListBase)
 
 NautilusGridView *nautilus_grid_view_new (void);
+void nautilus_grid_view_set_compact (NautilusGridView *self,
+                                     gboolean          compact);
+gboolean nautilus_grid_view_get_compact (NautilusGridView *self);
 
 G_END_DECLS

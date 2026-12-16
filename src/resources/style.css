@@ -428,8 +428,27 @@ nautilus-tile-layout.split nautilus-tile:not(.active-tile) tabbar tab:selected b
 }
 nautilus-ql-canvas { background-color: var(--view-bg-color); }
 
-/* Group headings in the list view */
-columnview header .group-header { padding: 12px 12px 4px 12px; }
+/* Group headings in the list view, like the sidebar's group headers: the
+ * name in bold, the arrow at the end, and room above each group instead of
+ * a line. */
+.nautilus-list-view columnview > listview > header { padding: 0; }
+columnview header .group-header {
+  margin: 0 24px;
+  padding: 18px 10px 4px 10px;
+  border-radius: 9px;
+}
+/* The first heading's room above is the list's own padding. */
+.nautilus-list-view.grouped columnview > listview { padding-top: 0; }
+columnview header .group-header .group-header-label { font-weight: bold; }
+/* Folded groups stack close, like a menu of headings. */
+columnview header .group-header.folded { padding-top: 4px; padding-bottom: 4px; }
+/* ...and the list's gap between the heading and its hidden row goes too.
+ * Here, not on that row: a row's own height must not go below zero (GTK
+ * warns, and the list's layout can break). */
+columnview header .group-header.folded { margin-bottom: calc(-1 * var(--mako-row-gap, 8px)); }
+columnview header .group-header .group-header-arrow { opacity: 0.6; }
+columnview header .group-header:hover .group-header-arrow { opacity: 1; }
+columnview header .group-header.folded:hover { background-color: alpha(currentColor, 0.06); }
 
 /* Inspector */
 nautilus-inspector { background-color: var(--view-bg-color); }
@@ -950,6 +969,24 @@ window.alternate-rows .nautilus-list-view columnview > listview > row.stripe-odd
   box-shadow: 0 calc(var(--mako-row-gap) / -2) var(--mako-stripe),
               0 calc(var(--mako-row-gap) / 2) var(--mako-stripe);
 }
+/* The horizontal list: every other row as a band across the columns. The
+ * stripe covers half the gaps around its cell (16px between columns, the
+ * row gap from the density CSS), so the bands run on unbroken. */
+window.alternate-rows .nautilus-grid-view.compact-list gridview > child.stripe-odd:not(:selected):not(:hover) {
+  --mako-stripe: color-mix(in srgb, currentColor 5%, transparent);
+  background-color: var(--mako-stripe);
+  box-shadow: -8px 0 var(--mako-stripe), 8px 0 var(--mako-stripe);
+}
+/* Not past the band's ends: the shadows only bridge the gaps between. */
+window.alternate-rows .nautilus-grid-view.compact-list gridview > child.stripe-odd.stripe-start:not(:selected):not(:hover) {
+  box-shadow: 8px 0 var(--mako-stripe);
+}
+window.alternate-rows .nautilus-grid-view.compact-list gridview > child.stripe-odd.stripe-end:not(:selected):not(:hover) {
+  box-shadow: -8px 0 var(--mako-stripe);
+}
+window.alternate-rows .nautilus-grid-view.compact-list gridview > child.stripe-odd.stripe-start.stripe-end:not(:selected):not(:hover) {
+  box-shadow: none;
+}
 /* The side columns space their rows with a margin below each instead. */
 window.alternate-rows nautilus-columns .miller-column > row.stripe-odd:not(:selected):not(:hover) {
   box-shadow: 0 2px var(--mako-stripe);
@@ -1313,3 +1350,16 @@ nautilus-bottom-bar > .localsend-bar button.pill { padding: 4px 18px; min-height
 /* A sidebar group's icon opens the group as a folder. */
 .navigation-sidebar row.sidebar-group-header image.sidebar-group-open { border-radius: 5px; padding: 2px; margin: -2px; }
 .navigation-sidebar row.sidebar-group-header image.sidebar-group-open:hover { background-color: alpha(currentColor, 0.15); }
+
+/* Folded groups (list view, grouped): the one row a folded group keeps for
+ * its heading takes no room; the heading is a dropdown toggle. */
+columnview > listview > row.group-stub,
+columnview > listview > row.group-stub > cell {
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+}
+

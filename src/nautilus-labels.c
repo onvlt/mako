@@ -293,6 +293,20 @@ update_density_css (void)
                             "window .nautilus-grid-view .nautilus-view-cell { padding: %dpx; }\n",
                             density_px (grid_pad, level, 2), density_px (grid_gap, level, 0),
                             density_px (grid_cell, level, 1));
+    /* The horizontal list: rows like the list's compact ones, columns apart. */
+    g_string_append_printf (css,
+                            "window .nautilus-grid-view.compact-list gridview { padding: %dpx; border-spacing: 16px %dpx; }\n"
+                            "window .nautilus-grid-view.compact-list gridview > child,\n"
+                            "window .nautilus-grid-view.compact-list .nautilus-view-cell { border-radius: 8px; }\n"
+                            "window .nautilus-grid-view.compact-list .nautilus-view-cell { padding: %dpx 8px; }\n"
+                            /* Alternating rows: a stripe is one band across the
+                             * columns, rounded only at its two ends (here,
+                             * since this provider outranks style.css). */
+                            "window.alternate-rows .nautilus-grid-view.compact-list gridview > child.stripe-odd:not(:selected):not(:hover) { border-radius: 0; }\n"
+                            "window.alternate-rows .nautilus-grid-view.compact-list gridview > child.stripe-odd.stripe-start:not(:selected):not(:hover) { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }\n"
+                            "window.alternate-rows .nautilus-grid-view.compact-list gridview > child.stripe-odd.stripe-end:not(:selected):not(:hover) { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }\n",
+                            density_px (grid_pad, level, 2), density_px (small_gap, level, 0),
+                            density_px (small_pad, level, 0));
     /* Columns: the middle column's cells and the side columns' rows
      * together, so moving on doesn't jump. */
     column_margin = density_px (column_gap, level, 0);

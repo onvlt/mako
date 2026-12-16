@@ -44,6 +44,10 @@ struct _NautilusListView
     NautilusListBase parent_instance;
 
     NautilusGroupBy group_by;
+    GHashTable *collapsed_groups;   /* group labels folded to their heading */
+    NautilusViewModel *folded_model; /* weak: the model told about them */
+    guint fold_idle_id;
+    guint top_idle_id;
 
     GtkColumnView *view_ui;
 
@@ -70,6 +74,7 @@ enum
 {
     LOAD_SUBDIRECTORY,
     UNLOAD_SUBDIRECTORY,
+    FOLDING_CHANGED,
     LAST_SIGNAL
 };
 
@@ -284,6 +289,64 @@ apply_columns_settings (NautilusListView  *self,
     }
 }
 
+/* GTK keeps a file at the top edge while the list changes, and a group's
+ * heading just above it is left out of sight: the first group's heading,
+ * always, since the list starts on the first file. When the topmost file
+ * sits right at the edge under its hidden heading, scroll up to show it. */
+static gboolean
+reveal_top_header_idle (gpointer user_data)
+{
+    NautilusListView *self = user_data;
+    GtkWidget *scrolled_window = nautilus_list_base_get_scrolled_window (NAUTILUS_LIST_BASE (self));
+    GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (scrolled_window));
+    GtkWidget *list = gtk_widget_get_last_child (GTK_WIDGET (self->view_ui));
+    GtkWidget *header = NULL;
+    graphene_rect_t header_bounds, row_bounds;
+
+    self->top_idle_id = 0;
+    if (self->group_by == NAUTILUS_GROUP_BY_NONE || list == NULL ||
+        gtk_adjustment_get_value (adjustment) <= gtk_adjustment_get_lower (adjustment))
+    {
+        return G_SOURCE_REMOVE;
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child (list); child != NULL;
+         child = gtk_widget_get_next_sibling (child))
+    {
+        gboolean is_header = g_strcmp0 (gtk_widget_get_css_name (child), "header") == 0;
+
+        if (!gtk_widget_get_visible (child) || !gtk_widget_compute_bounds (child, list, &row_bounds))
+        {
+            continue;
+        }
+        if (row_bounds.origin.y + row_bounds.size.height <= 0)
+        {
+            /* Above the view: the last heading there is the one wanted. */
+            header = is_header ? child : NULL;
+            continue;
+        }
+        /* The first widget reaching into view: a file starting at the edge,
+         * right under a heading that ends above it. */
+        if (!is_header && header != NULL && G_APPROX_VALUE (row_bounds.origin.y, 0, 1) &&
+            gtk_widget_compute_bounds (header, list, &header_bounds) &&
+            header_bounds.origin.y > -200)
+        {
+            gtk_adjustment_set_value (adjustment,
+                                      gtk_adjustment_get_value (adjustment) + header_bounds.origin.y);
+        }
+        break;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_vadjustment_changed (NautilusListView *self)
+{
+    if (self->group_by != NAUTILUS_GROUP_BY_NONE && self->top_idle_id == 0)
+    {
+        self->top_idle_id = g_idle_add_full (G_PRIORITY_LOW, reveal_top_header_idle, self, NULL);
+    }
+}
+
 static void
 real_scroll_to (NautilusListBase   *list_base_view,
                 guint               position,
@@ -421,6 +484,49 @@ setup_row (GtkSignalListItemFactory *factory,
     gtk_expression_bind (expression, columnviewrow, "accessible-label", columnviewrow);
 }
 
+/* A folded group's stub row can't be clicked, focused or selected. */
+static void
+sync_row_stub (GtkColumnViewRow *row)
+{
+    GtkTreeListRow *tree_row = gtk_column_view_row_get_item (row);
+    g_autoptr (NautilusViewItem) item = tree_row != NULL ? gtk_tree_list_row_get_item (tree_row) : NULL;
+    gboolean stub = item != NULL && nautilus_view_item_get_group_stub (item);
+
+    gtk_column_view_row_set_selectable (row, !stub);
+    gtk_column_view_row_set_activatable (row, !stub);
+    gtk_column_view_row_set_focusable (row, !stub);
+}
+
+static void
+bind_row (GtkSignalListItemFactory *factory,
+          GtkColumnViewRow         *row,
+          gpointer                  user_data)
+{
+    GtkTreeListRow *tree_row = gtk_column_view_row_get_item (row);
+    g_autoptr (NautilusViewItem) item = tree_row != NULL ? gtk_tree_list_row_get_item (tree_row) : NULL;
+
+    if (item != NULL)
+    {
+        g_signal_connect_object (item, "notify::group-stub", G_CALLBACK (sync_row_stub), row,
+                                 G_CONNECT_SWAPPED);
+    }
+    sync_row_stub (row);
+}
+
+static void
+unbind_row (GtkSignalListItemFactory *factory,
+            GtkColumnViewRow         *row,
+            gpointer                  user_data)
+{
+    GtkTreeListRow *tree_row = gtk_column_view_row_get_item (row);
+    g_autoptr (NautilusViewItem) item = tree_row != NULL ? gtk_tree_list_row_get_item (tree_row) : NULL;
+
+    if (item != NULL)
+    {
+        g_signal_handlers_disconnect_by_func (item, sync_row_stub, row);
+    }
+}
+
 static GtkColumnView *
 create_view_ui (NautilusListView *self)
 {
@@ -432,6 +538,8 @@ create_view_ui (NautilusListView *self)
     gtk_widget_set_hexpand (widget, TRUE);
 
     g_signal_connect (row_factory, "setup", G_CALLBACK (setup_row), self);
+    g_signal_connect (row_factory, "bind", G_CALLBACK (bind_row), self);
+    g_signal_connect (row_factory, "unbind", G_CALLBACK (unbind_row), self);
 
     /* We don't use the built-in child activation feature for click because it
      * doesn't fill all our needs nor does it match our expected behavior.
@@ -622,17 +730,137 @@ create_column_editor (NautilusListView *view)
 
 /* ------------------------------------------------------ Group headers */
 
+static char *
+group_key (NautilusFile *file,
+           gpointer      data)
+{
+    NautilusListView *self = data;
+
+    return self->group_by != NAUTILUS_GROUP_BY_NONE ? nautilus_group_get_label (self->group_by, file) : NULL;
+}
+
+static void
+apply_folding (NautilusListView *self)
+{
+    NautilusViewModel *model = nautilus_list_base_get_model (NAUTILUS_LIST_BASE (self));
+
+    /* The model outlives this view (other views share it): it must not keep
+     * a key function that points here. */
+    if (self->folded_model != NULL && self->folded_model != model)
+    {
+        nautilus_view_model_set_group_folding (self->folded_model, NULL, NULL, NULL);
+    }
+    g_set_weak_pointer (&self->folded_model, model);
+    if (model != NULL)
+    {
+        nautilus_view_model_set_group_folding (model, group_key, self,
+                                               self->group_by != NAUTILUS_GROUP_BY_NONE
+                                               ? self->collapsed_groups : NULL);
+    }
+}
+
+/* The heading's arrow and look, from whether its group is folded. */
+static void
+sync_group_header (GtkWidget        *box,
+                   NautilusListView *self)
+{
+    const char *key = g_object_get_data (G_OBJECT (box), "group-key");
+    GtkWidget *arrow = g_object_get_data (G_OBJECT (box), "group-arrow");
+    gboolean folded = key != NULL && g_hash_table_contains (self->collapsed_groups, key);
+
+    gtk_image_set_from_icon_name (GTK_IMAGE (arrow), folded ? "pan-end-symbolic" : "pan-down-symbolic");
+    if (folded)
+    {
+        gtk_widget_add_css_class (box, "folded");
+    }
+    else
+    {
+        gtk_widget_remove_css_class (box, "folded");
+    }
+}
+
+static gboolean
+apply_folding_idle (gpointer user_data)
+{
+    NautilusListView *self = user_data;
+
+    self->fold_idle_id = 0;
+    apply_folding (self);
+    return G_SOURCE_REMOVE;
+}
+
+/* Folds a group to its heading, or opens it again. The files go away on the
+ * next idle: never under the click that asked for it, since that removes
+ * the very heading being clicked (GTK crashed on it). */
+void
+nautilus_list_view_toggle_group (NautilusListView *self,
+                                 const char       *key)
+{
+    g_return_if_fail (NAUTILUS_IS_LIST_VIEW (self));
+
+    if (key == NULL || self->group_by == NAUTILUS_GROUP_BY_NONE)
+    {
+        return;
+    }
+    if (!g_hash_table_remove (self->collapsed_groups, key))
+    {
+        g_hash_table_add (self->collapsed_groups, g_strdup (key));
+    }
+    g_signal_emit (self, signals[FOLDING_CHANGED], 0);
+    if (self->fold_idle_id == 0)
+    {
+        self->fold_idle_id = g_idle_add (apply_folding_idle, self);
+    }
+}
+
+/* A click on a group's heading folds it, like the sidebar's groups. */
+static void
+on_group_header_released (GtkGestureClick  *gesture,
+                          int               n_press,
+                          double            x,
+                          double            y,
+                          NautilusListView *self)
+{
+    GtkWidget *box = gtk_event_controller_get_widget (GTK_EVENT_CONTROLLER (gesture));
+    g_autofree char *key = g_strdup (g_object_get_data (G_OBJECT (box), "group-key"));
+
+    if (key == NULL || n_press != 1)
+    {
+        return;
+    }
+    gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    nautilus_list_view_toggle_group (self, key);
+}
+
 static void
 setup_group_header (GtkSignalListItemFactory *factory,
                     GtkListHeader            *header,
                     gpointer                  user_data)
 {
+    NautilusListView *self = user_data;
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
     GtkWidget *label = gtk_label_new (NULL);
+    GtkWidget *arrow = gtk_image_new_from_icon_name ("pan-down-symbolic");
+    GtkGesture *click = gtk_gesture_click_new ();
 
+    /* Like a sidebar group's header: the name in bold, the arrow at the end. */
     gtk_label_set_xalign (GTK_LABEL (label), 0);
-    gtk_widget_add_css_class (label, "heading");
-    gtk_widget_add_css_class (label, "group-header");
-    gtk_list_header_set_child (header, label);
+    gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand (label, TRUE);
+    gtk_widget_add_css_class (label, "group-header-label");
+    gtk_widget_add_css_class (arrow, "group-header-arrow");
+    gtk_widget_add_css_class (box, "group-header");
+    gtk_box_append (GTK_BOX (box), label);
+    gtk_box_append (GTK_BOX (box), arrow);
+    g_object_set_data (G_OBJECT (box), "group-arrow", arrow);
+    g_object_set_data (G_OBJECT (box), "group-label", label);
+    gtk_widget_set_cursor_from_name (box, "pointer");
+    gtk_widget_set_tooltip_text (box, _("Click to fold or unfold this group"));
+    g_signal_connect (click, "released", G_CALLBACK (on_group_header_released), self);
+    gtk_widget_add_controller (box, GTK_EVENT_CONTROLLER (click));
+    g_signal_connect_object (self, "folding-changed", G_CALLBACK (sync_group_header), box,
+                             G_CONNECT_SWAPPED);
+    gtk_list_header_set_child (header, box);
 }
 
 static void
@@ -642,8 +870,10 @@ bind_group_header (GtkSignalListItemFactory *factory,
 {
     NautilusListView *self = user_data;
     GtkTreeListRow *row = gtk_list_header_get_item (header);
+    GtkWidget *box = gtk_list_header_get_child (header);
     g_autoptr (NautilusViewItem) item = NULL;
     g_autofree char *label = NULL;
+    g_autofree char *escaped = NULL;
     g_autofree char *text = NULL;
     guint n = gtk_list_header_get_n_items (header);
 
@@ -657,14 +887,26 @@ bind_group_header (GtkSignalListItemFactory *factory,
         top = parent;
     }
     item = top != NULL ? gtk_tree_list_row_get_item (top) : NULL;
-    if (item == NULL)
+    if (item == NULL || box == NULL)
     {
         return;
     }
 
     label = nautilus_group_get_label (self->group_by, nautilus_view_item_get_file (item));
-    text = g_strdup_printf ("%s  <span weight='normal' alpha='60%%'>%u</span>", label, n);
-    gtk_label_set_markup (GTK_LABEL (gtk_list_header_get_child (header)), text);
+    if (label == NULL)
+    {
+        return;
+    }
+    if (g_hash_table_contains (self->collapsed_groups, label))
+    {
+        /* The heading stands for all of them; only the stub is listed. */
+        n = nautilus_view_model_count_group (nautilus_list_base_get_model (NAUTILUS_LIST_BASE (self)), label);
+    }
+    escaped = g_markup_escape_text (label, -1);
+    text = g_strdup_printf ("%s  <span weight='normal' alpha='55%%'>%u</span>", escaped, n);
+    gtk_label_set_markup (GTK_LABEL (g_object_get_data (G_OBJECT (box), "group-label")), text);
+    g_object_set_data_full (G_OBJECT (box), "group-key", g_steal_pointer (&label), g_free);
+    sync_group_header (box, self);
 }
 
 void
@@ -679,6 +921,17 @@ nautilus_list_view_set_group_by (NautilusListView *self,
     }
 
     self->group_by = group_by;
+    if (group_by != NAUTILUS_GROUP_BY_NONE)
+    {
+        gtk_widget_add_css_class (GTK_WIDGET (self), "grouped");
+    }
+    else
+    {
+        gtk_widget_remove_css_class (GTK_WIDGET (self), "grouped");
+    }
+    /* Other groups now: none folded. */
+    g_hash_table_remove_all (self->collapsed_groups);
+    apply_folding (self);
 
     if (group_by != NAUTILUS_GROUP_BY_NONE)
     {
@@ -1429,6 +1682,11 @@ static void
 nautilus_list_view_init (NautilusListView *self)
 {
     GtkWidget *scrolled_window = nautilus_list_base_get_scrolled_window (NAUTILUS_LIST_BASE (self));
+
+    self->collapsed_groups = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    g_signal_connect_object (gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (scrolled_window)),
+                             "changed", G_CALLBACK (on_vadjustment_changed), self, G_CONNECT_SWAPPED);
+    g_signal_connect (self, "notify::model", G_CALLBACK (apply_folding), NULL);
     GtkSorter *column_view_sorter;
     GtkEventController *controller;
     GtkShortcut *shortcut;
@@ -1508,6 +1766,14 @@ nautilus_list_view_dispose (GObject *object)
     NautilusListView *self = NAUTILUS_LIST_VIEW (object);
     NautilusViewModel *model = nautilus_list_base_get_model (NAUTILUS_LIST_BASE (self));
 
+    g_clear_handle_id (&self->fold_idle_id, g_source_remove);
+    g_clear_handle_id (&self->top_idle_id, g_source_remove);
+    if (self->folded_model != NULL)
+    {
+        nautilus_view_model_set_group_folding (self->folded_model, NULL, NULL, NULL);
+        g_clear_weak_pointer (&self->folded_model);
+    }
+
     if (model != NULL)
     {
         GtkSorter *sorter = nautilus_view_model_get_sorter (model);
@@ -1540,6 +1806,9 @@ nautilus_list_view_dispose (GObject *object)
 static void
 nautilus_list_view_finalize (GObject *object)
 {
+    NautilusListView *self = NAUTILUS_LIST_VIEW (object);
+
+    g_clear_pointer (&self->collapsed_groups, g_hash_table_unref);
     G_OBJECT_CLASS (nautilus_list_view_parent_class)->finalize (object);
 }
 
@@ -1577,6 +1846,11 @@ nautilus_list_view_class_init (NautilusListViewClass *klass)
                                                  g_cclosure_marshal_VOID__OBJECT,
                                                  G_TYPE_NONE,
                                                  1, NAUTILUS_TYPE_VIEW_ITEM);
+    signals[FOLDING_CHANGED] = g_signal_new ("folding-changed",
+                                             G_TYPE_FROM_CLASS (klass),
+                                             G_SIGNAL_RUN_LAST,
+                                             0, NULL, NULL, NULL,
+                                             G_TYPE_NONE, 0);
 }
 
 NautilusListView *
