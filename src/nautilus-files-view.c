@@ -8575,6 +8575,9 @@ nautilus_files_view_pop_up_selection_context_menu (NautilusFilesView *self,
      * closed because it wouldn't activate the actions then. */
     g_clear_pointer (&self->selection_menu, gtk_widget_unparent);
     self->selection_menu = gtk_popover_menu_new_from_model (NULL);
+    /* Submenus (Google Drive, Convert To, Open…) open beside the menu on
+     * hover, instead of sliding in on a click. */
+    gtk_popover_menu_set_flags (GTK_POPOVER_MENU (self->selection_menu), GTK_POPOVER_MENU_NESTED);
 
     /* There's something related to NautilusFilesView that isn't grabbing the
      * focus back when the popover is closed. Let's force it as a workaround. */
@@ -8629,6 +8632,9 @@ nautilus_files_view_pop_up_background_context_menu (NautilusFilesView *self,
      * closed because it wouldn't activate the actions then. */
     g_clear_pointer (&self->background_menu, gtk_widget_unparent);
     self->background_menu = gtk_popover_menu_new_from_model (NULL);
+    /* Submenus (Google Drive, Convert To, Open…) open beside the menu on
+     * hover, instead of sliding in on a click. */
+    gtk_popover_menu_set_flags (GTK_POPOVER_MENU (self->background_menu), GTK_POPOVER_MENU_NESTED);
 
     /* There's something related to NautilusFilesView that isn't grabbing the
      * focus back when the popover is closed. Let's force it as a workaround. */

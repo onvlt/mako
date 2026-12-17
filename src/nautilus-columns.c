@@ -28,6 +28,9 @@
 #include "nautilus-columns.h"
 
 #include <adwaita.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
 #include <glib/gi18n.h>
 
 #include "nautilus-dnd.h"
@@ -570,60 +573,133 @@ on_row_drag_prepare (GtkDragSource *source,
 }
 
 /* Nautilus decides from what it knows of the folder, and folders in the
- * right column usually haven't been read by it: then ask GIO, once per
- * folder and dragged file (this runs on every pointer move). */
+ * right column usually haven't been read by it. Then GIO is asked, without
+ * blocking (folders can be on slow or network mounts): until it answers,
+ * a drop there copies. One answer is kept, for the last folder and file. */
+typedef struct
+{
+    GFile *target;
+    GFile *dropped;
+    GdkDragAction action;
+    gboolean done;
+    GCancellable *cancellable;
+} ActionQuery;
+
+static ActionQuery action_query;
+
+static void
+on_dropped_info (GObject      *object,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+    g_autoptr (GError) error = NULL;
+    g_autoptr (GFileInfo) info = g_file_query_info_finish (G_FILE (object), result, &error);
+    g_autofree char *target_fs = user_data;
+    const char *fs = info != NULL ? g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_ID_FILESYSTEM) : NULL;
+    gboolean deletable = info == NULL ||
+                         !g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_ACCESS_CAN_DELETE) ||
+                         g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_DELETE);
+
+    if (error != NULL && g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        return;
+    }
+    /* Like Nautilus: move on the same file system if the file can go. */
+    action_query.action = target_fs != NULL && g_strcmp0 (target_fs, fs) == 0 && deletable
+                          ? GDK_ACTION_MOVE : GDK_ACTION_COPY;
+    action_query.done = TRUE;
+}
+
+static void
+on_target_info (GObject      *object,
+                GAsyncResult *result,
+                gpointer      user_data)
+{
+    g_autoptr (GError) error = NULL;
+    g_autoptr (GFileInfo) info = g_file_query_info_finish (G_FILE (object), result, &error);
+
+    if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+        return;
+    }
+    if (info == NULL || g_file_info_get_file_type (info) != G_FILE_TYPE_DIRECTORY ||
+        (g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE) &&
+         !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE)))
+    {
+        action_query.action = 0;
+        action_query.done = TRUE;
+    }
+    else if (action_query.dropped == NULL)
+    {
+        action_query.action = GDK_ACTION_COPY;
+        action_query.done = TRUE;
+    }
+    else
+    {
+        g_file_query_info_async (action_query.dropped,
+                                 G_FILE_ATTRIBUTE_ID_FILESYSTEM "," G_FILE_ATTRIBUTE_ACCESS_CAN_DELETE,
+                                 G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, action_query.cancellable,
+                                 on_dropped_info,
+                                 g_strdup (g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_ID_FILESYSTEM)));
+    }
+}
+
 static GdkDragAction
 preferred_action (GFile *target,
                   GFile *dropped)
 {
-    static GFile *last_target, *last_dropped;
-    static GdkDragAction last_action;
     g_autoptr (NautilusFile) file = nautilus_file_get (target);
-    g_autoptr (GFileInfo) info = NULL;
-    GdkDragAction action;
 
     if (nautilus_file_check_if_ready (file, NAUTILUS_FILE_ATTRIBUTE_INFO))
     {
         return nautilus_dnd_get_preferred_action (file, dropped);
     }
-    if (last_target != NULL && g_file_equal (last_target, target) &&
-        ((dropped == NULL && last_dropped == NULL) ||
-         (dropped != NULL && last_dropped != NULL && g_file_equal (dropped, last_dropped))))
+    if (action_query.target == NULL || !g_file_equal (action_query.target, target) ||
+        (dropped == NULL) != (action_query.dropped == NULL) ||
+        (dropped != NULL && !g_file_equal (dropped, action_query.dropped)))
     {
-        return last_action;
+        if (action_query.cancellable != NULL)
+        {
+            g_cancellable_cancel (action_query.cancellable);
+        }
+        g_clear_object (&action_query.cancellable);
+        action_query.cancellable = g_cancellable_new ();
+        g_set_object (&action_query.target, target);
+        g_set_object (&action_query.dropped, dropped);
+        action_query.done = FALSE;
+        g_file_query_info_async (target, G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE ","
+                                 G_FILE_ATTRIBUTE_ID_FILESYSTEM, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT,
+                                 action_query.cancellable, on_target_info, NULL);
+        /* Next time Nautilus knows it itself. */
+        nautilus_file_call_when_ready (file, NAUTILUS_FILE_ATTRIBUTE_INFO, NULL, NULL);
     }
+    return action_query.done ? action_query.action : GDK_ACTION_COPY;
+}
 
-    info = g_file_query_info (target, G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE ","
-                              G_FILE_ATTRIBUTE_ID_FILESYSTEM, G_FILE_QUERY_INFO_NONE, NULL, NULL);
-    if (info == NULL || g_file_info_get_file_type (info) != G_FILE_TYPE_DIRECTORY ||
-        (g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE) &&
-         !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE)))
+static void highlight (Column *column);
+
+/* The press selected the dragged row: back to the way down. */
+static void
+on_row_drag_end (GtkDragSource *source,
+                 GdkDrag       *drag,
+                 gboolean       delete_data,
+                 gpointer       user_data)
+{
+    Column *column = g_object_get_data (G_OBJECT (source), "column");
+
+    /* GTK keeps the source until the drop is done; the column may be gone. */
+    if (gtk_event_controller_get_widget (GTK_EVENT_CONTROLLER (source)) == NULL || column == NULL)
     {
-        action = 0;
+        return;
     }
-    else if (dropped == NULL)
+    if (column->highlight != NULL)
     {
-        action = GDK_ACTION_COPY;
+        highlight (column);
     }
     else
     {
-        /* Like Nautilus: move on the same file system, else copy. */
-        g_autoptr (GFileInfo) source = g_file_query_info (dropped, G_FILE_ATTRIBUTE_ID_FILESYSTEM,
-                                                         G_FILE_QUERY_INFO_NONE, NULL, NULL);
-        const char *fs = g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_ID_FILESYSTEM);
-        const char *source_fs = source != NULL
-                                ? g_file_info_get_attribute_string (source, G_FILE_ATTRIBUTE_ID_FILESYSTEM)
-                                : NULL;
-
-        action = fs != NULL && g_strcmp0 (fs, source_fs) == 0 ? GDK_ACTION_MOVE : GDK_ACTION_COPY;
+        gtk_single_selection_set_selected (column->selection, GTK_INVALID_LIST_POSITION);
     }
-
-    g_set_object (&last_target, target);
-    g_set_object (&last_dropped, dropped);
-    last_action = action;
-    /* Next time Nautilus knows it itself. */
-    nautilus_file_call_when_ready (file, NAUTILUS_FILE_ATTRIBUTE_INFO, NULL, NULL);
-    return action;
 }
 
 /* What a drop of @value on @target would do, as the list view decides it. */
@@ -661,6 +737,17 @@ perform_drop (Column        *column,
 {
     NautilusFilesView *view = files_view (column->columns);
     GdkDragAction actions = gdk_drop_get_actions (gtk_drop_target_get_current_drop (target));
+
+#ifdef GDK_WINDOWING_X11
+    if (GDK_IS_X11_DISPLAY (gtk_widget_get_display (column->view)))
+    {
+        /* As the list view does: on X11 the drop's actions aren't narrowed
+         * down to the chosen one (GTK MR 4982). */
+        GdkDrag *drag = gdk_drop_get_drag (gtk_drop_target_get_current_drop (target));
+
+        actions = drag != NULL ? gdk_drag_get_selected_action (drag) : GDK_ACTION_COPY;
+    }
+#endif
 
     g_clear_handle_id (&column->hover_id, g_source_remove);
     if (view == NULL || location == NULL)
@@ -865,6 +952,7 @@ setup_row_dnd (Column      *column,
 
     g_object_set_data (G_OBJECT (source), "column", column);
     g_signal_connect (source, "prepare", G_CALLBACK (on_row_drag_prepare), item);
+    g_signal_connect (source, "drag-end", G_CALLBACK (on_row_drag_end), NULL);
     gtk_widget_add_controller (box, GTK_EVENT_CONTROLLER (source));
 }
 

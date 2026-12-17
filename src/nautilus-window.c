@@ -4327,6 +4327,102 @@ setup_sidebar_resize (NautilusWindow *window)
     apply_sidebar_width (window);
 }
 
+/* Overlay scrollbars grow when the pointer comes near, but GTK only counts
+ * 5 px as near. Mako marks the scrollbar within SCROLLBAR_NEAR px with
+ * .near, which style.css draws like GTK's .hovering (and wider). */
+#define SCROLLBAR_NEAR 48
+
+static GtkWidget *near_scrollbar;   /* weak */
+
+static void
+set_near_scrollbar (GtkWidget *bar)
+{
+    if (near_scrollbar == bar)
+    {
+        return;
+    }
+    if (near_scrollbar != NULL)
+    {
+        gtk_widget_remove_css_class (near_scrollbar, "near");
+    }
+    g_set_weak_pointer (&near_scrollbar, bar);
+    if (bar != NULL)
+    {
+        gtk_widget_add_css_class (bar, "near");
+    }
+}
+
+/* The overlay scrollbar of a scrolled window the pointer is in, if the
+ * pointer is close enough to it; inner scrolled windows first. */
+static GtkWidget *
+scrollbar_near (GtkWidget *window,
+                double     x,
+                double     y)
+{
+    GtkWidget *picked = gtk_widget_pick (window, x, y, GTK_PICK_DEFAULT);
+
+    for (GtkWidget *w = picked; w != NULL; w = gtk_widget_get_parent (w))
+    {
+        GtkScrolledWindow *sw;
+
+        if (!GTK_IS_SCROLLED_WINDOW (w) ||
+            !gtk_scrolled_window_get_overlay_scrolling (GTK_SCROLLED_WINDOW (w)))
+        {
+            continue;
+        }
+        sw = GTK_SCROLLED_WINDOW (w);
+        for (int i = 0; i < 2; i++)
+        {
+            GtkWidget *bar = i == 0 ? gtk_scrolled_window_get_vscrollbar (sw)
+                                    : gtk_scrolled_window_get_hscrollbar (sw);
+            graphene_rect_t b;
+
+            if (bar == NULL || !gtk_widget_get_mapped (bar) ||
+                !gtk_widget_compute_bounds (bar, window, &b))
+            {
+                continue;
+            }
+            if (i == 0 && x >= b.origin.x - SCROLLBAR_NEAR && x <= b.origin.x + b.size.width + SCROLLBAR_NEAR &&
+                y >= b.origin.y && y <= b.origin.y + b.size.height)
+            {
+                return bar;
+            }
+            if (i == 1 && y >= b.origin.y - SCROLLBAR_NEAR && y <= b.origin.y + b.size.height + SCROLLBAR_NEAR &&
+                x >= b.origin.x && x <= b.origin.x + b.size.width)
+            {
+                return bar;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void
+on_scrollbar_motion (GtkEventControllerMotion *controller,
+                     double                    x,
+                     double                    y,
+                     GtkWidget                *window)
+{
+    GdkModifierType state = gtk_event_controller_get_current_event_state (GTK_EVENT_CONTROLLER (controller));
+
+    /* Held while dragging the slider or selecting: no change mid-way. */
+    if (state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK | GDK_BUTTON3_MASK))
+    {
+        return;
+    }
+    set_near_scrollbar (scrollbar_near (window, x, y));
+}
+
+static void
+on_scrollbar_leave (GtkEventControllerMotion *controller,
+                    GtkWidget                *window)
+{
+    if (near_scrollbar != NULL && gtk_widget_is_ancestor (near_scrollbar, window))
+    {
+        set_near_scrollbar (NULL);
+    }
+}
+
 static void
 nautilus_window_init (NautilusWindow *window)
 {
@@ -4378,6 +4474,12 @@ nautilus_window_init (NautilusWindow *window)
     gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (controller), 0);
     g_signal_connect (controller, "pressed",
                       G_CALLBACK (on_click_gesture_pressed), NULL);
+
+    controller = gtk_event_controller_motion_new ();
+    gtk_event_controller_set_propagation_phase (controller, GTK_PHASE_CAPTURE);
+    g_signal_connect (controller, "motion", G_CALLBACK (on_scrollbar_motion), window);
+    g_signal_connect (controller, "leave", G_CALLBACK (on_scrollbar_leave), window);
+    gtk_widget_add_controller (GTK_WIDGET (window), controller);
 
     controller = gtk_event_controller_key_new ();
     gtk_widget_add_controller (GTK_WIDGET (window), controller);
