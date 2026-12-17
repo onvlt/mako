@@ -28,6 +28,11 @@
   <url type="vcs-browser">https://github.com/tommkotzu/mako</url>
   <launchable type="desktop-id">@appid@.desktop</launchable>
   <releases>
+    <release version="0.1.13" date="2026-12-17">
+      <description>
+        <p>Google Drive in the sidebar and right-click menu. Groups of your own in the sidebar (such as Remote), drag places to reorder or regroup them, and pick an icon per group. Foldable groups and a Horizontal List view (Alt+5). Column view: drag and drop between columns, and grouping in every column. Copying many small files is about three times faster. Submenus open on hover, scrollbars widen as the pointer gets near, density sliders.</p>
+      </description>
+    </release>
     <release version="0.1.12" date="2026-12-14">
       <description>
         <p>Send to Device: send files to phones and computers running LocalSend. Convert To and Resize Image in the right-click menu (with FFmpeg, ImageMagick or LibreOffice). A Menu page in Preferences to hide and reorder every right-click item. Comments on files in the inspector and Quick Look. E-book covers as thumbnails. Optionally a new window on every launch.</p>
