@@ -34,6 +34,7 @@ struct _NautilusSidebarRow
     GtkWidget *eject_button;
     int order_index;
     NautilusSidebarSectionType section_type;
+    NautilusSidebarSectionType home_section;   /* where it belongs, when moved to another group */
     NautilusSidebarRowType place_type;
     char *uri;
     NautilusFile *file;
@@ -238,7 +239,7 @@ nautilus_sidebar_row_get_property (GObject    *object,
 
         case PROP_SECTION_TYPE:
         {
-            g_value_set_enum (value, self->section_type);
+            g_value_set_int (value, self->section_type);
             break;
         }
 
@@ -388,7 +389,7 @@ nautilus_sidebar_row_set_property (GObject      *object,
 
         case PROP_SECTION_TYPE:
         {
-            self->section_type = g_value_get_enum (value);
+            self->section_type = g_value_get_int (value);
             if (self->section_type == NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS)
             {
                 gtk_label_set_ellipsize (GTK_LABEL (self->label_widget), PANGO_ELLIPSIZE_NONE);
@@ -616,7 +617,7 @@ usage_wanted (NautilusSidebarRow *self)
 {
     g_autoptr (GFile) location = NULL;
 
-    if (self->section_type != NAUTILUS_SIDEBAR_SECTION_MOUNTS || self->uri == NULL ||
+    if (nautilus_sidebar_row_get_home_section (self) != NAUTILUS_SIDEBAR_SECTION_MOUNTS || self->uri == NULL ||
         !g_settings_get_boolean (nautilus_flier_settings (), "sidebar-storage-usage"))
     {
         return FALSE;
@@ -809,14 +810,16 @@ nautilus_sidebar_row_class_init (NautilusSidebarRowClass *klass)
                            G_PARAM_STATIC_STRINGS));
 
     properties [PROP_SECTION_TYPE] =
-        g_param_spec_enum ("section-type",
-                           "section type",
-                           "The section type.",
-                           NAUTILUS_TYPE_SIDEBAR_SECTION_TYPE,
-                           NAUTILUS_SIDEBAR_SECTION_INVALID,
-                           (G_PARAM_READWRITE |
-                            G_PARAM_STATIC_STRINGS |
-                            G_PARAM_CONSTRUCT_ONLY));
+        /* An int, not the enum: groups people make get numbers of their
+         * own (NAUTILUS_SIDEBAR_SECTION_CUSTOM and up). */
+        g_param_spec_int ("section-type",
+                          "section type",
+                          "The section type.",
+                          0, G_MAXINT,
+                          NAUTILUS_SIDEBAR_SECTION_INVALID,
+                          (G_PARAM_READWRITE |
+                           G_PARAM_STATIC_STRINGS |
+                           G_PARAM_CONSTRUCT_ONLY));
 
     properties [PROP_PLACE_TYPE] =
         g_param_spec_enum ("place-type",
@@ -910,6 +913,29 @@ nautilus_sidebar_row_new_placeholder (void)
     gtk_widget_add_css_class (GTK_WIDGET (row), "sidebar-placeholder-row");
 
     return row;
+}
+
+/* The group a row was made for, before the user moved it to another one. */
+NautilusSidebarSectionType
+nautilus_sidebar_row_get_home_section (NautilusSidebarRow *self)
+{
+    return self->home_section != NAUTILUS_SIDEBAR_SECTION_INVALID ? self->home_section : self->section_type;
+}
+
+void
+nautilus_sidebar_row_set_home_section (NautilusSidebarRow         *self,
+                                       NautilusSidebarSectionType  section)
+{
+    self->home_section = section;
+}
+
+/* A drag placeholder shows in whichever group the pointer is over. */
+void
+nautilus_sidebar_row_set_placeholder_section (NautilusSidebarRow         *self,
+                                              NautilusSidebarSectionType  section)
+{
+    g_return_if_fail (self->place_type == NAUTILUS_SIDEBAR_ROW_BOOKMARK_PLACEHOLDER);
+    self->section_type = section;
 }
 
 NautilusSidebarRow *

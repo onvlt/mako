@@ -49,4 +49,22 @@ void   nautilus_sidebar_step                (NautilusSidebar *sidebar,
 void   nautilus_sidebar_fold_current        (NautilusSidebar *sidebar,
                                              gboolean         fold);
 
+/* The user's own sidebar layout: groups of their own (ids from
+ * sidebar-custom-groups) and rows moved into them, by row key. */
+typedef void (*GroupNameDone) (const char *title, gpointer data);
+
+GHashTable *nautilus_sidebar_get_known_places  (void);
+void        nautilus_sidebar_layout_set_group  (const char *key,
+                                                const char *id);
+char *      nautilus_sidebar_layout_add_group  (const char *title);
+void        nautilus_sidebar_layout_edit_group (const char *id,
+                                                const char *title);
+void        nautilus_sidebar_layout_reset      (void);
+void        nautilus_sidebar_ask_group_name    (GtkWidget      *parent,
+                                                const char     *heading,
+                                                const char     *initial,
+                                                GroupNameDone   done,
+                                                gpointer        data,
+                                                GDestroyNotify  free_data);
+
 G_END_DECLS

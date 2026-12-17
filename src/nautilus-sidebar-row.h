@@ -8,6 +8,8 @@
 #include <glib.h>
 #include <gtk/gtk.h>
 
+#include "nautilus-enums.h"
+
 G_BEGIN_DECLS
 
 #define NAUTILUS_TYPE_SIDEBAR_ROW (nautilus_sidebar_row_get_type ())
@@ -20,6 +22,11 @@ NautilusSidebarRow *nautilus_sidebar_row_new    (void);
 NautilusSidebarRow *nautilus_sidebar_row_new_placeholder (void);
 
 NautilusSidebarRow *nautilus_sidebar_row_clone  (NautilusSidebarRow *self);
+NautilusSidebarSectionType nautilus_sidebar_row_get_home_section (NautilusSidebarRow *self);
+void nautilus_sidebar_row_set_home_section (NautilusSidebarRow         *self,
+                                            NautilusSidebarSectionType  section);
+void nautilus_sidebar_row_set_placeholder_section (NautilusSidebarRow         *self,
+                                                   NautilusSidebarSectionType  section);
 
 /* Use these methods instead of gtk_widget_hide/show to use an animation */
 void           nautilus_sidebar_row_hide   (NautilusSidebarRow *self,

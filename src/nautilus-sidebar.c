@@ -12,6 +12,8 @@
  */
 #include "nautilus-sidebar.h"
 
+#include <math.h>
+
 #include "config.h"
 #include <glib/gi18n.h>
 #include <gtk/gtk.h>
@@ -360,9 +362,96 @@ titles_on (void)
     return g_settings_get_boolean (nautilus_flier_settings (), "sidebar-titles");
 }
 
+/* ------------------------------------------------ The user's own layout
+ *
+ * Rows can be dragged anywhere: their order (sidebar-row-order) and the
+ * group they were moved to (sidebar-row-groups) are kept by row key, the
+ * place's URI (tag:NAME for tags). Groups of one's own
+ * (sidebar-custom-groups) are sections NAUTILUS_SIDEBAR_SECTION_CUSTOM + n.
+ * Read once into these, again when the settings change. */
+
+typedef struct
+{
+    const char *id;       /* interned */
+    const char *title;    /* interned */
+} CustomGroup;
+
+static GArray *custom_groups;      /* CustomGroup */
+static GHashTable *row_groups;     /* row key -> interned group id */
+static GHashTable *row_order;      /* row key -> place + 1 */
+
+static void
+load_layout (void)
+{
+    GSettings *settings = nautilus_flier_settings ();
+    g_autoptr (GVariant) groups = g_settings_get_value (settings, "sidebar-custom-groups");
+    g_autoptr (GVariant) moved = g_settings_get_value (settings, "sidebar-row-groups");
+    g_auto (GStrv) order = g_settings_get_strv (settings, "sidebar-row-order");
+    GVariantIter iter;
+    const char *id, *title, *key;
+
+    g_array_set_size (custom_groups, 0);
+    g_variant_iter_init (&iter, groups);
+    while (g_variant_iter_next (&iter, "(&s&s)", &id, &title) &&
+           custom_groups->len < NAUTILUS_SIDEBAR_SECTION_MAX - NAUTILUS_SIDEBAR_SECTION_CUSTOM)
+    {
+        CustomGroup group = { g_intern_string (id), g_intern_string (title) };
+
+        g_array_append_val (custom_groups, group);
+    }
+
+    g_hash_table_remove_all (row_groups);
+    g_variant_iter_init (&iter, moved);
+    while (g_variant_iter_next (&iter, "{&s&s}", &key, &id))
+    {
+        g_hash_table_insert (row_groups, g_strdup (key), (gpointer) g_intern_string (id));
+    }
+
+    g_hash_table_remove_all (row_order);
+    for (guint i = 0; order[i] != NULL; i++)
+    {
+        g_hash_table_insert (row_order, g_strdup (order[i]), GUINT_TO_POINTER (i + 1));
+    }
+}
+
+static void
+ensure_layout (void)
+{
+    if (custom_groups != NULL)
+    {
+        return;
+    }
+    custom_groups = g_array_new (FALSE, TRUE, sizeof (CustomGroup));
+    row_groups = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    row_order = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    load_layout ();
+    /* Connected before any sidebar's own handlers: those find these
+     * already read again. */
+    g_signal_connect (nautilus_flier_settings (), "changed::sidebar-custom-groups", G_CALLBACK (load_layout), NULL);
+    g_signal_connect (nautilus_flier_settings (), "changed::sidebar-row-groups", G_CALLBACK (load_layout), NULL);
+    g_signal_connect (nautilus_flier_settings (), "changed::sidebar-row-order", G_CALLBACK (load_layout), NULL);
+}
+
+static const CustomGroup *
+custom_group (NautilusSidebarSectionType section)
+{
+    guint index = section - NAUTILUS_SIDEBAR_SECTION_CUSTOM;
+
+    ensure_layout ();
+    return section >= NAUTILUS_SIDEBAR_SECTION_CUSTOM && index < custom_groups->len
+           ? &g_array_index (custom_groups, CustomGroup, index) : NULL;
+}
+
 static const char *
 group_id (NautilusSidebarSectionType section)
 {
+    if (section >= NAUTILUS_SIDEBAR_SECTION_CUSTOM)
+    {
+        const CustomGroup *group = custom_group (section);
+
+        return group != NULL ? group->id : NULL;
+    }
+
     switch (section)
     {
         case NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS: return "places";
@@ -378,6 +467,13 @@ group_id (NautilusSidebarSectionType section)
 static const char *
 group_title (NautilusSidebarSectionType section)
 {
+    if (section >= NAUTILUS_SIDEBAR_SECTION_CUSTOM)
+    {
+        const CustomGroup *group = custom_group (section);
+
+        return group != NULL ? group->title : "";
+    }
+
     switch (section)
     {
         case NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS: return _("Places");
@@ -393,6 +489,25 @@ group_title (NautilusSidebarSectionType section)
 static const char *
 group_icon (NautilusSidebarSectionType section)
 {
+    const char *id = group_id (section);
+
+    if (id != NULL)
+    {
+        g_autoptr (GVariant) icons = g_settings_get_value (nautilus_flier_settings (), "sidebar-group-icons");
+        const char *icon = NULL;
+
+        if (g_variant_lookup (icons, id, "&s", &icon) && icon[0] != '\0')
+        {
+            /* Interned: the variant goes away. */
+            return g_intern_string (icon);
+        }
+    }
+
+    if (section >= NAUTILUS_SIDEBAR_SECTION_CUSTOM)
+    {
+        return "view-list-bullet-symbolic";
+    }
+
     switch (section)
     {
         case NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS: return "folder-symbolic";
@@ -412,6 +527,21 @@ static const NautilusSidebarSectionType all_groups[] =
     NAUTILUS_SIDEBAR_SECTION_RECENT, NAUTILUS_SIDEBAR_SECTION_TAGS,
 };
 
+/* Every group: the built-in ones, then the user's own. */
+static guint
+n_groups (void)
+{
+    ensure_layout ();
+    return G_N_ELEMENTS (all_groups) + custom_groups->len;
+}
+
+static NautilusSidebarSectionType
+nth_group (guint i)
+{
+    return i < G_N_ELEMENTS (all_groups) ? all_groups[i]
+                                         : NAUTILUS_SIDEBAR_SECTION_CUSTOM + (i - G_N_ELEMENTS (all_groups));
+}
+
 /* The groups in the user's order (sidebar-group-order); ones it doesn't
  * name go after, in File Flier's order. Returns a new array of ids. */
 static GPtrArray *
@@ -422,9 +552,9 @@ group_order (void)
 
     for (guint i = 0; order[i] != NULL; i++)
     {
-        for (guint g = 0; g < G_N_ELEMENTS (all_groups); g++)
+        for (guint g = 0; g < n_groups (); g++)
         {
-            const char *id = group_id (all_groups[g]);
+            const char *id = group_id (nth_group (g));
 
             if (g_str_equal (order[i], id) && !g_ptr_array_find_with_equal_func (ids, id, g_str_equal, NULL))
             {
@@ -432,9 +562,9 @@ group_order (void)
             }
         }
     }
-    for (guint g = 0; g < G_N_ELEMENTS (all_groups); g++)
+    for (guint g = 0; g < n_groups (); g++)
     {
-        const char *id = group_id (all_groups[g]);
+        const char *id = group_id (nth_group (g));
 
         if (!g_ptr_array_find_with_equal_func (ids, id, g_str_equal, NULL))
         {
@@ -517,11 +647,11 @@ step_group (NautilusSidebar *sidebar,
 static NautilusSidebarSectionType
 group_from_id (const char *id)
 {
-    for (guint g = 0; g < G_N_ELEMENTS (all_groups); g++)
+    for (guint g = 0; g < n_groups (); g++)
     {
-        if (g_strcmp0 (group_id (all_groups[g]), id) == 0)
+        if (g_strcmp0 (group_id (nth_group (g)), id) == 0)
         {
-            return all_groups[g];
+            return nth_group (g);
         }
     }
     return NAUTILUS_SIDEBAR_SECTION_INVALID;
@@ -677,15 +807,106 @@ append_sections_section (GMenu *menu)
 {
     g_autoptr (GMenu) sections = sections_menu_new ();
     g_autoptr (GMenu) density = g_menu_new ();
-    g_autoptr (GMenu) last = g_menu_new ();
 
     g_menu_append_section (menu, _("Show in Sidebar"), G_MENU_MODEL (sections));
-    g_menu_append (density, _("Comfortable"), "sections.sidebar-density('comfortable')");
-    g_menu_append (density, _("Compact"), "sections.sidebar-density('compact')");
-    g_menu_append (density, _("Dense"), "sections.sidebar-density('dense')");
-    g_menu_append (density, _("Extra Dense"), "sections.sidebar-density('extra-dense')");
-    g_menu_append_submenu (last, _("Sidebar _Density"), G_MENU_MODEL (density));
-    g_menu_append_section (menu, NULL, G_MENU_MODEL (last));
+    {
+        g_autoptr (GMenuItem) item = g_menu_item_new (NULL, NULL);
+
+        g_menu_item_set_attribute (item, "custom", "s", "sidebar-density");
+        g_menu_append_item (density, item);
+    }
+    g_menu_append_section (menu, NULL, G_MENU_MODEL (density));
+}
+
+static const char * const density_steps[] = { "comfortable", "compact", "dense", "extra-dense" };
+
+static const char *
+density_step_name (guint step)
+{
+    const char *names[] = { N_("Comfortable"), N_("Compact"), N_("Dense"), N_("Extra Dense") };
+
+    return _(names[MIN (step, G_N_ELEMENTS (names) - 1)]);
+}
+
+static gboolean
+density_to_slider (GValue   *value,
+                   GVariant *variant,
+                   gpointer  data)
+{
+    const char *name = g_variant_get_string (variant, NULL);
+
+    for (guint i = 0; i < G_N_ELEMENTS (density_steps); i++)
+    {
+        if (g_str_equal (name, density_steps[i]))
+        {
+            g_value_set_double (value, i);
+            return TRUE;
+        }
+    }
+    g_value_set_double (value, 0);
+    return TRUE;
+}
+
+static GVariant *
+density_from_slider (const GValue       *value,
+                     const GVariantType *type,
+                     gpointer            data)
+{
+    guint step = (guint) CLAMP (round (g_value_get_double (value)), 0, G_N_ELEMENTS (density_steps) - 1);
+
+    return g_variant_new_string (density_steps[step]);
+}
+
+static void
+on_density_slider_moved (GtkAdjustment *adjustment,
+                         GtkLabel      *label)
+{
+    guint step = (guint) CLAMP (round (gtk_adjustment_get_value (adjustment)), 0, G_N_ELEMENTS (density_steps) - 1);
+
+    gtk_label_set_label (label, density_step_name (step));
+}
+
+/* "Sidebar Density" with its current step's name, over a slider with a
+ * mark at each of the four steps; the slider snaps to them. */
+static void
+add_density_slider (GtkWidget *popover)
+{
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+    GtkWidget *top = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *title = gtk_label_new (_("Sidebar Density"));
+    GtkWidget *value = gtk_label_new (NULL);
+    GtkAdjustment *adjustment = gtk_adjustment_new (0, 0, G_N_ELEMENTS (density_steps) - 1, 1, 1, 0);
+    GtkWidget *scale = gtk_scale_new (GTK_ORIENTATION_HORIZONTAL, adjustment);
+
+    gtk_label_set_xalign (GTK_LABEL (title), 0);
+    gtk_widget_set_hexpand (title, TRUE);
+    gtk_widget_add_css_class (value, "dim-label");
+    gtk_widget_add_css_class (value, "numeric");
+    gtk_box_append (GTK_BOX (top), title);
+    gtk_box_append (GTK_BOX (top), value);
+
+    gtk_scale_set_draw_value (GTK_SCALE (scale), FALSE);
+    gtk_range_set_round_digits (GTK_RANGE (scale), 0);
+    for (guint i = 0; i < G_N_ELEMENTS (density_steps); i++)
+    {
+        gtk_scale_add_mark (GTK_SCALE (scale), i, GTK_POS_BOTTOM, NULL);
+    }
+    gtk_widget_set_size_request (scale, 200, -1);
+    gtk_widget_set_tooltip_text (scale, _("Comfortable · Compact · Dense · Extra Dense"));
+
+    g_signal_connect_object (adjustment, "value-changed", G_CALLBACK (on_density_slider_moved), value, 0);
+    g_settings_bind_with_mapping (nautilus_flier_settings (), "sidebar-density", adjustment, "value",
+                                  G_SETTINGS_BIND_DEFAULT, density_to_slider, density_from_slider, NULL, NULL);
+    on_density_slider_moved (adjustment, GTK_LABEL (value));
+
+    gtk_box_append (GTK_BOX (box), top);
+    gtk_box_append (GTK_BOX (box), scale);
+    gtk_widget_set_margin_start (box, 12);
+    gtk_widget_set_margin_end (box, 12);
+    gtk_widget_set_margin_top (box, 4);
+    gtk_widget_set_margin_bottom (box, 2);
+    gtk_widget_add_css_class (box, "sidebar-density-slider");
+    gtk_popover_menu_add_child (GTK_POPOVER_MENU (popover), box, "sidebar-density");
 }
 
 static gboolean path_is_home_dir (const char *path);
@@ -1158,6 +1379,165 @@ show_tag_menu (GtkWidget *row,
 }
 
 static void
+on_group_named (const char *title,
+                gpointer    data)
+{
+    g_free (nautilus_sidebar_layout_add_group (title));
+}
+
+static void
+on_group_new (GSimpleAction *action,
+              GVariant      *parameter,
+              gpointer       user_data)
+{
+    nautilus_sidebar_ask_group_name (GTK_WIDGET (user_data), _("New Sidebar Group"), NULL,
+                                     on_group_named, NULL, NULL);
+}
+
+static void
+on_group_renamed (const char *title,
+                  gpointer    data)
+{
+    nautilus_sidebar_layout_edit_group (data, title);
+}
+
+static void
+on_group_rename (GSimpleAction *action,
+                 GVariant      *parameter,
+                 gpointer       user_data)
+{
+    NautilusSidebarSectionType section;
+
+    g_object_get (user_data, "section-type", &section, NULL);
+    if (group_id (section) != NULL)
+    {
+        nautilus_sidebar_ask_group_name (GTK_WIDGET (user_data), _("Rename Group"), group_title (section),
+                                         on_group_renamed, g_strdup (group_id (section)), g_free);
+    }
+}
+
+static void
+on_group_delete (GSimpleAction *action,
+                 GVariant      *parameter,
+                 gpointer       user_data)
+{
+    NautilusSidebarSectionType section;
+
+    g_object_get (user_data, "section-type", &section, NULL);
+    if (section >= NAUTILUS_SIDEBAR_SECTION_CUSTOM && group_id (section) != NULL)
+    {
+        g_autofree char *id = g_strdup (group_id (section));
+
+        nautilus_sidebar_layout_edit_group (id, NULL);
+    }
+}
+
+/* The icons a group can wear, picked in its header's menu. */
+static const char * const group_icon_choices[] =
+{
+    "folder-symbolic", "folder-remote-symbolic", "user-home-symbolic", "user-bookmarks-symbolic",
+    "starred-symbolic", "emblem-favorite-symbolic", "emblem-important-symbolic", "view-list-bullet-symbolic",
+    "folder-documents-symbolic", "folder-pictures-symbolic", "folder-music-symbolic", "folder-videos-symbolic",
+    "folder-download-symbolic", "document-open-recent-symbolic", "media-record-symbolic", "user-trash-symbolic",
+    "network-server-symbolic", "network-workgroup-symbolic", "drive-harddisk-symbolic", "media-removable-symbolic",
+    "computer-symbolic", "phone-symbolic", "send-to-symbolic", "mail-unread-symbolic",
+    "applications-engineering-symbolic", "emblem-system-symbolic", "camera-photo-symbolic", "applications-games-symbolic",
+    "weather-overcast-symbolic", "emoji-nature-symbolic", "emoji-travel-symbolic", "emoji-objects-symbolic",
+};
+
+/* Sets group @id's icon, or with @icon NULL gives it back its own. */
+static void
+set_group_icon (const char *id,
+                const char *icon)
+{
+    g_autoptr (GVariant) old = g_settings_get_value (nautilus_flier_settings (), "sidebar-group-icons");
+    GVariantBuilder builder;
+    GVariantIter iter;
+    const char *k, *v;
+
+    g_variant_builder_init (&builder, G_VARIANT_TYPE ("a{ss}"));
+    g_variant_iter_init (&iter, old);
+    while (g_variant_iter_next (&iter, "{&s&s}", &k, &v))
+    {
+        if (!g_str_equal (k, id))
+        {
+            g_variant_builder_add (&builder, "{ss}", k, v);
+        }
+    }
+    if (icon != NULL)
+    {
+        g_variant_builder_add (&builder, "{ss}", id, icon);
+    }
+    g_settings_set_value (nautilus_flier_settings (), "sidebar-group-icons", g_variant_builder_end (&builder));
+}
+
+static gboolean
+set_group_icon_idle (gpointer data)
+{
+    char **pair = data;
+
+    set_group_icon (pair[0], pair[1][0] != '\0' ? pair[1] : NULL);
+    g_strfreev (pair);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_group_icon_clicked (GtkButton *button,
+                       gpointer   data)
+{
+    GtkWidget *popover = gtk_widget_get_ancestor (GTK_WIDGET (button), GTK_TYPE_POPOVER);
+    char **pair = g_new0 (char *, 3);
+
+    pair[0] = g_strdup (g_object_get_data (G_OBJECT (button), "group-id"));
+    pair[1] = g_strdup (g_object_get_data (G_OBJECT (button), "icon"));
+    if (popover != NULL)
+    {
+        gtk_popover_popdown (GTK_POPOVER (popover));
+    }
+    /* Not now: saving rebuilds the sidebar, the header this menu hangs on
+     * included, while its click is still going. */
+    g_idle_add (set_group_icon_idle, pair);
+}
+
+/* A grid of icons for group @section, the one it wears marked; the last
+ * button gives it back its own icon. */
+static void
+add_icon_choices (GtkWidget                  *popover,
+                  NautilusSidebarSectionType  section)
+{
+    const char *id = group_id (section);
+    const char *current = group_icon (section);
+    GtkWidget *grid = gtk_grid_new ();
+    guint n = G_N_ELEMENTS (group_icon_choices);
+
+    if (id == NULL)
+    {
+        return;
+    }
+    for (guint i = 0; i <= n; i++)
+    {
+        const char *icon = i < n ? group_icon_choices[i] : "edit-undo-symbolic";
+        GtkWidget *button = gtk_button_new_from_icon_name (icon);
+
+        gtk_widget_add_css_class (button, "flat");
+        gtk_widget_add_css_class (button, "sidebar-icon-choice");
+        if (i < n && g_str_equal (icon, current))
+        {
+            gtk_widget_add_css_class (button, "selected");
+        }
+        gtk_widget_set_tooltip_text (button, i < n ? NULL : _("Own Icon"));
+        g_object_set_data_full (G_OBJECT (button), "group-id", g_strdup (id), g_free);
+        g_object_set_data_full (G_OBJECT (button), "icon", g_strdup (i < n ? icon : ""), g_free);
+        g_signal_connect (button, "clicked", G_CALLBACK (on_group_icon_clicked), NULL);
+        gtk_grid_attach (GTK_GRID (grid), button, i % 8, i / 8, 1, 1);
+    }
+    gtk_widget_set_halign (grid, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_top (grid, 2);
+    gtk_widget_set_margin_bottom (grid, 2);
+    gtk_popover_menu_add_child (GTK_POPOVER_MENU (popover), grid, "group-icons");
+}
+
+static void
 show_group_menu (GtkWidget *header,
                  double     x,
                  double     y)
@@ -1166,21 +1546,44 @@ show_group_menu (GtkWidget *header,
     {
         { .name = "up", .activate = on_group_move },
         { .name = "down", .activate = on_group_move },
+        { .name = "new", .activate = on_group_new },
+        { .name = "rename", .activate = on_group_rename },
+        { .name = "delete", .activate = on_group_delete },
     };
     g_autoptr (GSimpleActionGroup) group = g_simple_action_group_new ();
     g_autoptr (GMenu) menu = g_menu_new ();
+    g_autoptr (GMenu) own = g_menu_new ();
     GtkWidget *popover;
+    NautilusSidebarSectionType section;
 
+    g_object_get (header, "section-type", &section, NULL);
     g_action_map_add_action_entries (G_ACTION_MAP (group), entries, G_N_ELEMENTS (entries), header);
     gtk_widget_insert_action_group (header, "group", G_ACTION_GROUP (group));
     g_menu_append (menu, _("Move _Up"), "group.up");
     g_menu_append (menu, _("Move _Down"), "group.down");
+    g_menu_append (own, _("_New Group…"), "group.new");
+    if (section >= NAUTILUS_SIDEBAR_SECTION_CUSTOM)
+    {
+        g_menu_append (own, _("Re_name Group…"), "group.rename");
+        g_menu_append (own, _("_Delete Group"), "group.delete");
+    }
+    g_menu_append_section (menu, NULL, G_MENU_MODEL (own));
     append_color_section (menu);
+    {
+        g_autoptr (GMenu) icons = g_menu_new ();
+        g_autoptr (GMenuItem) item = g_menu_item_new (NULL, NULL);
+
+        g_menu_item_set_attribute (item, "custom", "s", "group-icons");
+        g_menu_append_item (icons, item);
+        g_menu_append_section (menu, _("Icon"), G_MENU_MODEL (icons));
+    }
     append_sections_section (menu);
 
     popover = gtk_popover_menu_new_from_model (G_MENU_MODEL (menu));
     gtk_widget_insert_action_group (popover, "group", G_ACTION_GROUP (group));
     add_color_swatches (popover, header);
+    add_icon_choices (popover, section);
+    add_density_slider (popover);
     popup_on_sidebar (popover, header, x, y);
 }
 
@@ -1304,7 +1707,7 @@ add_tags (NautilusSidebar *sidebar)
 static void
 add_flier_rows (NautilusSidebar *sidebar)
 {
-    gboolean present[NAUTILUS_SIDEBAR_N_SECTION_TYPES] = { FALSE };
+    gboolean present[NAUTILUS_SIDEBAR_SECTION_MAX] = { FALSE };
 
     if (groups_on () && should_show_recent (sidebar))
     {
@@ -1327,14 +1730,20 @@ add_flier_rows (NautilusSidebar *sidebar)
         {
             g_object_get (child, "section-type", &section, "place-type", &place_type, NULL);
             /* The hidden new-bookmark row alone doesn't make a group. */
-            if (place_type != NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK && section < NAUTILUS_SIDEBAR_N_SECTION_TYPES)
+            if (place_type != NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK && section < NAUTILUS_SIDEBAR_SECTION_MAX)
             {
                 present[section] = TRUE;
             }
         }
     }
+    /* One's own groups show even when empty, so rows can be dropped in. */
+    ensure_layout ();
+    for (guint i = 0; i < custom_groups->len; i++)
+    {
+        present[NAUTILUS_SIDEBAR_SECTION_CUSTOM + i] = TRUE;
+    }
 
-    for (int section = NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS; section < NAUTILUS_SIDEBAR_N_SECTION_TYPES;
+    for (int section = NAUTILUS_SIDEBAR_SECTION_DEFAULT_LOCATIONS; section < NAUTILUS_SIDEBAR_SECTION_MAX;
          section++)
     {
         if (present[section])
@@ -1407,6 +1816,227 @@ list_box_header_func (GtkListBoxRow *row,
     }
 }
 
+/* What a row is known by in the user's layout; NULL for rows that stay put. */
+static char *
+place_key (NautilusSidebarRowType     place_type,
+           NautilusSidebarSectionType section,
+           const char                *uri,
+           const char                *name)
+{
+    if (place_type == NAUTILUS_SIDEBAR_ROW_GROUP_HEADER || place_type == NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK ||
+        place_type == NAUTILUS_SIDEBAR_ROW_BOOKMARK_PLACEHOLDER || section == NAUTILUS_SIDEBAR_SECTION_RECENT)
+    {
+        /* Recent folders come and go: they keep their own order. */
+        return NULL;
+    }
+    if (place_type == NAUTILUS_SIDEBAR_ROW_TAG)
+    {
+        return g_strconcat ("tag:", name, NULL);
+    }
+    if (uri != NULL)
+    {
+        return g_strdup (uri);
+    }
+    return name != NULL ? g_strconcat ("name:", name, NULL) : NULL;
+}
+
+static const char *
+row_key (gpointer row)
+{
+    return row != NULL ? g_object_get_data (G_OBJECT (row), "mako-key") : NULL;
+}
+
+/* The group a row with @key was moved to, else @home. */
+static NautilusSidebarSectionType
+moved_section (const char                 *key,
+               NautilusSidebarSectionType  home)
+{
+    const char *id;
+    NautilusSidebarSectionType section;
+
+    ensure_layout ();
+    id = key != NULL ? g_hash_table_lookup (row_groups, key) : NULL;
+    section = id != NULL ? group_from_id (id) : NAUTILUS_SIDEBAR_SECTION_INVALID;
+    /* Not into Recent, which is filled anew all the time. */
+    return section != NAUTILUS_SIDEBAR_SECTION_INVALID && section != NAUTILUS_SIDEBAR_SECTION_RECENT
+           ? section : home;
+}
+
+/* Every row seen, by key: its name (for Preferences, which lists them). */
+static GHashTable *known_places;
+
+GHashTable *
+nautilus_sidebar_get_known_places (void)
+{
+    if (known_places == NULL)
+    {
+        known_places = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    }
+    return known_places;
+}
+
+/* Puts the row with @key in group @id, or back in its own (@id NULL). */
+void
+nautilus_sidebar_layout_set_group (const char *key,
+                                   const char *id)
+{
+    g_autoptr (GVariant) old = g_settings_get_value (nautilus_flier_settings (), "sidebar-row-groups");
+    GVariantBuilder builder;
+    GVariantIter iter;
+    const char *k, *v;
+
+    g_variant_builder_init (&builder, G_VARIANT_TYPE ("a{ss}"));
+    g_variant_iter_init (&iter, old);
+    while (g_variant_iter_next (&iter, "{&s&s}", &k, &v))
+    {
+        if (!g_str_equal (k, key))
+        {
+            g_variant_builder_add (&builder, "{ss}", k, v);
+        }
+    }
+    if (id != NULL)
+    {
+        g_variant_builder_add (&builder, "{ss}", key, id);
+    }
+    g_settings_set_value (nautilus_flier_settings (), "sidebar-row-groups", g_variant_builder_end (&builder));
+}
+
+/* A new group of one's own, last; returns its id. */
+char *
+nautilus_sidebar_layout_add_group (const char *title)
+{
+    g_autoptr (GVariant) old = g_settings_get_value (nautilus_flier_settings (), "sidebar-custom-groups");
+    char *id = g_strdup_printf ("my-%" G_GINT64_FORMAT, g_get_real_time ());
+    GVariantBuilder builder;
+    GVariantIter iter;
+    const char *i, *t;
+
+    g_variant_builder_init (&builder, G_VARIANT_TYPE ("a(ss)"));
+    g_variant_iter_init (&iter, old);
+    while (g_variant_iter_next (&iter, "(&s&s)", &i, &t))
+    {
+        g_variant_builder_add (&builder, "(ss)", i, t);
+    }
+    g_variant_builder_add (&builder, "(ss)", id, title);
+    g_settings_set_value (nautilus_flier_settings (), "sidebar-custom-groups", g_variant_builder_end (&builder));
+    /* Shown even if the groups were off: that's what it's for. */
+    g_settings_set_boolean (nautilus_flier_settings (), "sidebar-groups", TRUE);
+    return id;
+}
+
+/* Renames group @id, or with @title NULL deletes it: its rows go back. */
+void
+nautilus_sidebar_layout_edit_group (const char *id,
+                                    const char *title)
+{
+    g_autoptr (GVariant) old = g_settings_get_value (nautilus_flier_settings (), "sidebar-custom-groups");
+    g_autoptr (GVariant) old_rows = g_settings_get_value (nautilus_flier_settings (), "sidebar-row-groups");
+    GVariantBuilder builder;
+    GVariantIter iter;
+    const char *i, *t;
+
+    g_variant_builder_init (&builder, G_VARIANT_TYPE ("a(ss)"));
+    g_variant_iter_init (&iter, old);
+    while (g_variant_iter_next (&iter, "(&s&s)", &i, &t))
+    {
+        if (!g_str_equal (i, id))
+        {
+            g_variant_builder_add (&builder, "(ss)", i, t);
+        }
+        else if (title != NULL)
+        {
+            g_variant_builder_add (&builder, "(ss)", i, title);
+        }
+    }
+
+    if (title == NULL)
+    {
+        GVariantBuilder rows;
+
+        g_variant_builder_init (&rows, G_VARIANT_TYPE ("a{ss}"));
+        g_variant_iter_init (&iter, old_rows);
+        while (g_variant_iter_next (&iter, "{&s&s}", &i, &t))
+        {
+            if (!g_str_equal (t, id))
+            {
+                g_variant_builder_add (&rows, "{ss}", i, t);
+            }
+        }
+        g_settings_set_value (nautilus_flier_settings (), "sidebar-row-groups", g_variant_builder_end (&rows));
+    }
+    g_settings_set_value (nautilus_flier_settings (), "sidebar-custom-groups", g_variant_builder_end (&builder));
+}
+
+/* Every row back in its own group and order. One's own groups stay. */
+void
+nautilus_sidebar_layout_reset (void)
+{
+    g_settings_reset (nautilus_flier_settings (), "sidebar-row-groups");
+    g_settings_reset (nautilus_flier_settings (), "sidebar-row-order");
+}
+
+
+typedef struct
+{
+    GtkWidget *entry;
+    GroupNameDone done;
+    gpointer data;
+    GDestroyNotify free_data;
+} GroupNameAsk;
+
+static void
+group_name_ask_free (GroupNameAsk *ask)
+{
+    if (ask->free_data != NULL)
+    {
+        ask->free_data (ask->data);
+    }
+    g_free (ask);
+}
+
+static void
+on_group_name_response (AdwAlertDialog *dialog,
+                        const char     *response,
+                        GroupNameAsk   *ask)
+{
+    g_autofree char *title = g_strstrip (g_strdup (gtk_editable_get_text (GTK_EDITABLE (ask->entry))));
+
+    if (g_str_equal (response, "ok") && title[0] != '\0')
+    {
+        ask->done (title, ask->data);
+    }
+}
+
+/* Asks for a group's name, then calls @done with it. */
+void
+nautilus_sidebar_ask_group_name (GtkWidget      *parent,
+                                 const char     *heading,
+                                 const char     *initial,
+                                 GroupNameDone   done,
+                                 gpointer        data,
+                                 GDestroyNotify  free_data)
+{
+    AdwDialog *dialog = adw_alert_dialog_new (heading, NULL);
+    GroupNameAsk *ask = g_new0 (GroupNameAsk, 1);
+
+    ask->entry = gtk_entry_new ();
+    ask->done = done;
+    ask->data = data;
+    ask->free_data = free_data;
+    gtk_editable_set_text (GTK_EDITABLE (ask->entry), initial != NULL ? initial : "");
+    gtk_entry_set_placeholder_text (GTK_ENTRY (ask->entry), _("Remote"));
+    gtk_entry_set_activates_default (GTK_ENTRY (ask->entry), TRUE);
+    adw_alert_dialog_set_extra_child (ADW_ALERT_DIALOG (dialog), ask->entry);
+    adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (dialog), "cancel", _("_Cancel"), "ok", _("_Save"), NULL);
+    adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (dialog), "ok", ADW_RESPONSE_SUGGESTED);
+    adw_alert_dialog_set_default_response (ADW_ALERT_DIALOG (dialog), "ok");
+    adw_alert_dialog_set_close_response (ADW_ALERT_DIALOG (dialog), "cancel");
+    g_signal_connect_data (dialog, "response", G_CALLBACK (on_group_name_response), ask,
+                           (GClosureNotify) group_name_ask_free, 0);
+    adw_dialog_present (dialog, parent);
+    gtk_widget_grab_focus (ask->entry);
+}
+
 static GtkWidget *
 add_place (NautilusSidebar           *sidebar,
            NautilusSidebarRowType     place_type,
@@ -1432,6 +2062,10 @@ add_place (NautilusSidebar           *sidebar,
     GtkWidget *eject_button;
     GtkGesture *gesture;
     char *eject_tooltip;
+    g_autofree char *key = place_key (place_type, section_type, uri, name);
+    NautilusSidebarSectionType home_section = section_type;
+
+    section_type = moved_section (key, section_type);
 
     check_unmount_and_eject (mount, volume, drive,
                              &show_unmount, &show_eject);
@@ -1474,6 +2108,15 @@ add_place (NautilusSidebar           *sidebar,
                         "cloud-provider-account", cloud_provider_account,
 #endif
                         NULL);
+    if (section_type != home_section)
+    {
+        nautilus_sidebar_row_set_home_section (NAUTILUS_SIDEBAR_ROW (row), home_section);
+    }
+    if (key != NULL && name != NULL)
+    {
+        g_hash_table_replace (nautilus_sidebar_get_known_places (), g_strdup (key), g_strdup (name));
+    }
+    g_object_set_data_full (G_OBJECT (row), "mako-key", g_steal_pointer (&key), g_free);
 
     eject_button = nautilus_sidebar_row_get_eject_button (NAUTILUS_SIDEBAR_ROW (row));
 
@@ -1713,7 +2356,7 @@ on_account_updated (GObject    *object,
 static void
 publish_groups (NautilusSidebar *sidebar)
 {
-    GPtrArray *uris[NAUTILUS_SIDEBAR_N_SECTION_TYPES] = { NULL };
+    GPtrArray *uris[NAUTILUS_SIDEBAR_SECTION_MAX] = { NULL };
 
     for (GtkWidget *child = gtk_widget_get_first_child (sidebar->list_box); child != NULL;
          child = gtk_widget_get_next_sibling (child))
@@ -1728,7 +2371,7 @@ publish_groups (NautilusSidebar *sidebar)
             continue;
         }
         g_object_get (child, "section-type", &section, "place-type", &place_type, "uri", &uri, NULL);
-        if (uri == NULL || section >= NAUTILUS_SIDEBAR_N_SECTION_TYPES ||
+        if (uri == NULL || section >= NAUTILUS_SIDEBAR_SECTION_MAX ||
             place_type == NAUTILUS_SIDEBAR_ROW_GROUP_HEADER || place_type == NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK)
         {
             continue;
@@ -1749,9 +2392,9 @@ publish_groups (NautilusSidebar *sidebar)
         }
     }
 
-    for (guint g = 0; g < G_N_ELEMENTS (all_groups); g++)
+    for (guint g = 0; g < n_groups (); g++)
     {
-        NautilusSidebarSectionType section = all_groups[g];
+        NautilusSidebarSectionType section = nth_group (g);
         g_autoptr (GPtrArray) none = g_ptr_array_new ();
 
         if (section == NAUTILUS_SIDEBAR_SECTION_TAGS)
@@ -1762,7 +2405,7 @@ publish_groups (NautilusSidebar *sidebar)
                                           uris[section] != NULL ? uris[section] : none);
     }
 
-    for (int i = 0; i < NAUTILUS_SIDEBAR_N_SECTION_TYPES; i++)
+    for (int i = 0; i < NAUTILUS_SIDEBAR_SECTION_MAX; i++)
     {
         g_clear_pointer (&uris[i], g_ptr_array_unref);
     }
@@ -2405,6 +3048,15 @@ check_valid_drop_target (NautilusSidebar    *sidebar,
                   "file", &dest_file,
                   NULL);
 
+    /* A row being moved: anywhere but Recent. */
+    if (G_VALUE_HOLDS (value, NAUTILUS_TYPE_SIDEBAR_ROW))
+    {
+        g_free (uri);
+        return place_type == NAUTILUS_SIDEBAR_ROW_BOOKMARK_PLACEHOLDER ||
+               (section_type != NAUTILUS_SIDEBAR_SECTION_RECENT &&
+                (place_type == NAUTILUS_SIDEBAR_ROW_GROUP_HEADER || row_key (row) != NULL));
+    }
+
     if (place_type == NAUTILUS_SIDEBAR_ROW_NEW_BOOKMARK)
     {
         g_free (uri);
@@ -2551,8 +3203,6 @@ drag_motion_callback (GtkDropTarget   *target,
     GtkListBoxRow *row;
     NautilusSidebarRowType place_type;
     char *drop_target_uri = NULL;
-    int row_index;
-    int row_placeholder_index;
     const GValue *value;
     graphene_point_t start;
     graphene_point_t point_in_row;
@@ -2592,58 +3242,48 @@ drag_motion_callback (GtkDropTarget   *target,
 
     if (G_VALUE_HOLDS (value, NAUTILUS_TYPE_SIDEBAR_ROW))
     {
-        /* Dragging bookmarks always moves them to another position in the bookmarks list */
+        /* Moving a row: a gap shows where it would go, before or after the
+         * row under the pointer, in that row's group. */
+        NautilusSidebarSectionType section;
+        NautilusSidebarRowType over_type;
+        gboolean after = FALSE;
+
         action = GDK_ACTION_MOVE;
+        if (row == NULL || GTK_WIDGET (row) == sidebar->row_placeholder)
+        {
+            goto out;
+        }
         if (sidebar->row_placeholder == NULL)
         {
             sidebar->row_placeholder = GTK_WIDGET (nautilus_sidebar_row_new_placeholder ());
         }
-        else if (GTK_WIDGET (row) == sidebar->row_placeholder)
+
+        g_object_get (row, "section-type", &section, "place-type", &over_type, NULL);
+        if (over_type == NAUTILUS_SIDEBAR_ROW_GROUP_HEADER)
+        {
+            after = TRUE;   /* onto a group's header: first in that group */
+        }
+        else if (gtk_widget_compute_point (sidebar->list_box, GTK_WIDGET (row),
+                                           &GRAPHENE_POINT_INIT (x, y), &point_in_row))
+        {
+            after = point_in_row.y > gtk_widget_get_height (GTK_WIDGET (row)) / 2;
+        }
+
+        if (g_object_get_data (G_OBJECT (sidebar->row_placeholder), "mako-anchor") == row &&
+            GPOINTER_TO_INT (g_object_get_data (G_OBJECT (sidebar->row_placeholder), "mako-after")) == after &&
+            gtk_widget_get_parent (sidebar->row_placeholder) != NULL)
         {
             goto out;
         }
-
         if (gtk_widget_get_parent (sidebar->row_placeholder) != NULL)
         {
             gtk_list_box_remove (GTK_LIST_BOX (sidebar->list_box), sidebar->row_placeholder);
         }
-
-        if (row != NULL)
-        {
-            g_object_get (row, "order-index", &row_index, NULL);
-            g_object_get (sidebar->row_placeholder, "order-index", &row_placeholder_index, NULL);
-            /* We order the bookmarks sections based on the bookmark index that we
-             * set on the row as order-index property, but we have to deal with
-             * the placeholder row wanting to be between two consecutive bookmarks,
-             * with two consecutive order-index values which is the usual case.
-             * For that, in the list box sort func we give priority to the placeholder row,
-             * that means that if the index-order is the same as another bookmark
-             * the placeholder row goes before. However if we want to show it after
-             * the current row, for instance when the cursor is in the lower half
-             * of the row, we need to increase the order-index.
-             */
-            row_placeholder_index = MAX (row_index - 1, 0);
-
-
-            if (gtk_widget_compute_point (sidebar->list_box, GTK_WIDGET (row),
-                                          &GRAPHENE_POINT_INIT (x, y), &point_in_row) &&
-                point_in_row.y > sidebar->drag_row_height / 2 && row_index > 0)
-            {
-                row_placeholder_index++;
-            }
-        }
-        else
-        {
-            /* If the user is dragging over an area that has no row, place the row
-             * placeholder in the last position
-             */
-            row_placeholder_index = G_MAXINT32;
-        }
-
-        g_object_set (sidebar->row_placeholder, "order-index", row_placeholder_index, NULL);
-
-        gtk_list_box_prepend (GTK_LIST_BOX (sidebar->list_box),
-                              sidebar->row_placeholder);
+        nautilus_sidebar_row_set_placeholder_section (NAUTILUS_SIDEBAR_ROW (sidebar->row_placeholder), section);
+        g_object_set_data_full (G_OBJECT (sidebar->row_placeholder), "mako-anchor",
+                                g_object_ref (row), g_object_unref);
+        g_object_set_data (G_OBJECT (sidebar->row_placeholder), "mako-after", GINT_TO_POINTER (after));
+        gtk_list_box_prepend (GTK_LIST_BOX (sidebar->list_box), sidebar->row_placeholder);
     }
     else if (G_VALUE_HOLDS (value, GDK_TYPE_FILE_LIST))
     {
@@ -2740,6 +3380,117 @@ drop_files_as_bookmarks (NautilusSidebar *sidebar,
     }
 }
 
+typedef struct
+{
+    GStrv order;
+    GVariant *groups;
+} LayoutWrite;
+
+/* Written once the drop is over: the sidebar is built anew from it, and the
+ * drop's code still uses the rows. */
+static gboolean
+write_layout_idle (gpointer data)
+{
+    LayoutWrite *write = data;
+
+    g_settings_set_value (nautilus_flier_settings (), "sidebar-row-groups", write->groups);
+    g_settings_set_strv (nautilus_flier_settings (), "sidebar-row-order", (const char * const *) write->order);
+    g_strfreev (write->order);
+    g_variant_unref (write->groups);
+    g_free (write);
+    return G_SOURCE_REMOVE;
+}
+
+/* Saves the sidebar's order with @moved where the drag's placeholder is,
+ * and the group it is in now. The sidebar is built anew from that. */
+static gboolean
+move_row_to_placeholder (NautilusSidebar    *sidebar,
+                         NautilusSidebarRow *moved)
+{
+    GtkWidget *placeholder = sidebar->row_placeholder;
+    const char *moved_key = row_key (moved);
+    g_autoptr (GStrvBuilder) order = g_strv_builder_new ();
+    g_auto (GStrv) keys = NULL;
+    g_autoptr (GVariant) old_groups = NULL;
+    GVariantBuilder groups;
+    GVariantIter iter;
+    const char *key, *id;
+    NautilusSidebarSectionType target, home;
+    NautilusSidebarRowType moved_type;
+    GtkListBoxRow *row;
+    int bookmark_index = 0;
+    gboolean bookmark_seen = FALSE;
+
+    if (placeholder == NULL || gtk_widget_get_parent (placeholder) == NULL || moved_key == NULL)
+    {
+        return FALSE;
+    }
+    g_object_get (placeholder, "section-type", &target, NULL);
+    g_object_get (moved, "place-type", &moved_type, NULL);
+    home = nautilus_sidebar_row_get_home_section (moved);
+    if (target == NAUTILUS_SIDEBAR_SECTION_RECENT || target == NAUTILUS_SIDEBAR_SECTION_INVALID)
+    {
+        return FALSE;
+    }
+
+    /* Every row with a key, in the order shown, the moved one at the gap. */
+    for (int i = 0; (row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (sidebar->list_box), i)) != NULL; i++)
+    {
+        NautilusSidebarRowType type;
+        NautilusSidebarSectionType section;
+
+        if (GTK_WIDGET (row) == placeholder)
+        {
+            g_strv_builder_add (order, moved_key);
+            bookmark_seen = TRUE;
+            continue;
+        }
+        if (GTK_WIDGET (row) == GTK_WIDGET (moved) || row_key (row) == NULL)
+        {
+            continue;
+        }
+        g_strv_builder_add (order, row_key (row));
+        g_object_get (row, "place-type", &type, "section-type", &section, NULL);
+        if (!bookmark_seen && type == NAUTILUS_SIDEBAR_ROW_BOOKMARK && section == NAUTILUS_SIDEBAR_SECTION_BOOKMARKS)
+        {
+            bookmark_index++;
+        }
+    }
+    keys = g_strv_builder_end (order);
+
+    /* A bookmark moved among the bookmarks: the bookmarks file too, which
+     * other apps' file choosers read. */
+    if (moved_type == NAUTILUS_SIDEBAR_ROW_BOOKMARK && home == NAUTILUS_SIDEBAR_SECTION_BOOKMARKS &&
+        target == NAUTILUS_SIDEBAR_SECTION_BOOKMARKS)
+    {
+        reorder_bookmarks (sidebar, moved, bookmark_index);
+    }
+
+    old_groups = g_settings_get_value (nautilus_flier_settings (), "sidebar-row-groups");
+    g_variant_builder_init (&groups, G_VARIANT_TYPE ("a{ss}"));
+    g_variant_iter_init (&iter, old_groups);
+    while (g_variant_iter_next (&iter, "{&s&s}", &key, &id))
+    {
+        if (!g_str_equal (key, moved_key))
+        {
+            g_variant_builder_add (&groups, "{ss}", key, id);
+        }
+    }
+    if (target != home && group_id (target) != NULL)
+    {
+        g_variant_builder_add (&groups, "{ss}", moved_key, group_id (target));
+    }
+
+    {
+        LayoutWrite *write = g_new0 (LayoutWrite, 1);
+
+        write->order = g_steal_pointer (&keys);
+        write->groups = g_variant_ref_sink (g_variant_builder_end (&groups));
+        g_idle_add (write_layout_idle, write);
+    }
+    return TRUE;
+}
+
 static gboolean
 drag_drop_callback (GtkDropTarget   *target,
                     const GValue    *value,
@@ -2775,22 +3526,8 @@ drag_drop_callback (GtkDropTarget   *target,
 
     if (G_VALUE_HOLDS (value, NAUTILUS_TYPE_SIDEBAR_ROW))
     {
-        GtkWidget *source_row;
-        /* A bookmark got reordered */
-        if (target_section_type != NAUTILUS_SIDEBAR_SECTION_BOOKMARKS)
-        {
-            goto out;
-        }
-
-        source_row = g_value_get_object (value);
-
-        if (sidebar->row_placeholder != NULL)
-        {
-            g_object_get (sidebar->row_placeholder, "order-index", &target_order_index, NULL);
-        }
-
-        reorder_bookmarks (sidebar, NAUTILUS_SIDEBAR_ROW (source_row), target_order_index);
-        result = TRUE;
+        /* A row got moved: to where the placeholder is. */
+        result = move_row_to_placeholder (sidebar, NAUTILUS_SIDEBAR_ROW (g_value_get_object (value)));
     }
     else if (G_VALUE_HOLDS (value, GDK_TYPE_FILE_LIST))
     {
@@ -2844,7 +3581,6 @@ drag_drop_callback (GtkDropTarget   *target,
         g_assert_not_reached ();
     }
 
-out:
     stop_drop_feedback (sidebar);
 
     return result;
@@ -4141,6 +4877,78 @@ format_cb (GSimpleAction *action,
                                  GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (sidebar))));
 }
 
+/* Right-click, Move to Group: "" is back to the row's own group. */
+static void
+move_to_group_cb (GSimpleAction *action,
+                  GVariant      *parameter,
+                  gpointer       data)
+{
+    NautilusSidebar *sidebar = NAUTILUS_PLACES_SIDEBAR (data);
+    const char *id = g_variant_get_string (parameter, NULL);
+    const char *key = row_key (sidebar->context_row);
+
+    if (key != NULL)
+    {
+        g_autofree char *saved = g_strdup (key);
+
+        nautilus_sidebar_layout_set_group (saved, id[0] != '\0' ? id : NULL);
+    }
+}
+
+static void
+on_row_group_named (const char *title,
+                    gpointer    data)
+{
+    g_autofree char *id = nautilus_sidebar_layout_add_group (title);
+
+    nautilus_sidebar_layout_set_group (data, id);
+}
+
+static void
+new_group_for_row_cb (GSimpleAction *action,
+                      GVariant      *parameter,
+                      gpointer       data)
+{
+    NautilusSidebar *sidebar = NAUTILUS_PLACES_SIDEBAR (data);
+    const char *key = row_key (sidebar->context_row);
+
+    if (key != NULL)
+    {
+        nautilus_sidebar_ask_group_name (GTK_WIDGET (sidebar), _("New Sidebar Group"), NULL,
+                                         on_row_group_named, g_strdup (key), g_free);
+    }
+}
+
+/* The groups a row can be moved to, its own first if it was moved away. */
+static GMenuModel *
+move_to_group_menu (NautilusSidebarRow *row)
+{
+    GMenu *menu = g_menu_new ();
+    g_autoptr (GMenu) groups = g_menu_new ();
+    g_autoptr (GMenu) more = g_menu_new ();
+    g_autoptr (GPtrArray) ids = group_order ();
+    NautilusSidebarSectionType section, home = nautilus_sidebar_row_get_home_section (row);
+
+    g_object_get (row, "section-type", &section, NULL);
+    for (guint i = 0; i < ids->len; i++)
+    {
+        NautilusSidebarSectionType g = group_from_id (g_ptr_array_index (ids, i));
+        g_autoptr (GMenuItem) item = NULL;
+
+        if (g == section || g == NAUTILUS_SIDEBAR_SECTION_RECENT || group_hidden (g))
+        {
+            continue;
+        }
+        item = g_menu_item_new (group_title (g), NULL);
+        g_menu_item_set_action_and_target (item, "row.move-to-group", "s", g == home ? "" : group_id (g));
+        g_menu_append_item (groups, item);
+    }
+    g_menu_append_section (menu, NULL, G_MENU_MODEL (groups));
+    g_menu_append (more, _("_New Group…"), "row.new-group");
+    g_menu_append_section (menu, NULL, G_MENU_MODEL (more));
+    return G_MENU_MODEL (menu);
+}
+
 static GActionEntry entries[] =
 {
     { .name = "open", .activate = open_shortcut_cb, .parameter_type = "i"},
@@ -4157,6 +4965,8 @@ static GActionEntry entries[] =
     { .name = "empty-trash", .activate = empty_trash_cb},
     { .name = "history-trash-settings", .activate = action_history_trash_settings},
     { .name = "format", .activate = format_cb},
+    { .name = "move-to-group", .activate = move_to_group_cb, .parameter_type = "s"},
+    { .name = "new-group", .activate = new_group_for_row_cb},
 };
 
 static gboolean
@@ -4511,6 +5321,14 @@ create_row_popover (NautilusSidebar    *sidebar,
         g_object_unref (section);
     }
 
+    if (row_key (row) != NULL)
+    {
+        g_autoptr (GMenuModel) groups = move_to_group_menu (row);
+        g_autoptr (GMenu) move = g_menu_new ();
+
+        g_menu_append_submenu (move, _("_Move to Group"), groups);
+        g_menu_append_section (menu, NULL, G_MENU_MODEL (move));
+    }
     append_color_section (menu);
     {
         g_autoptr (GMenu) sections = sections_menu_new ();
@@ -4642,7 +5460,8 @@ on_row_pressed (GtkGestureClick    *gesture,
                                       hit != NULL && (hit == icon || gtk_widget_is_ancestor (hit, icon));
     }
 
-    if (section_type == NAUTILUS_SIDEBAR_SECTION_BOOKMARKS)
+    /* Any row can be dragged to another place or group, not only bookmarks. */
+    if (row_key (row) != NULL)
     {
         sidebar->drag_row = GTK_WIDGET (row);
         sidebar->drag_row_x = (int) x;
@@ -4818,6 +5637,26 @@ compare_volume (GVolume *a,
     return (g_strcmp0 (volume_id_1, volume_id_2));
 }
 
+/* Rows dragged into an order of their own come in that order, before the
+ * ones never moved (which keep their usual order after them). */
+static int
+compare_user_order (GtkListBoxRow *row1,
+                    GtkListBoxRow *row2)
+{
+    const char *key_1 = row_key (row1);
+    const char *key_2 = row_key (row2);
+    guint rank_1, rank_2;
+
+    ensure_layout ();
+    rank_1 = key_1 != NULL ? GPOINTER_TO_UINT (g_hash_table_lookup (row_order, key_1)) : 0;
+    rank_2 = key_2 != NULL ? GPOINTER_TO_UINT (g_hash_table_lookup (row_order, key_2)) : 0;
+    if (rank_1 != 0 && rank_2 != 0)
+    {
+        return (rank_1 > rank_2) - (rank_1 < rank_2);
+    }
+    return rank_1 != 0 ? -1 : (rank_2 != 0 ? 1 : 0);
+}
+
 static int
 list_box_sort_func (GtkListBoxRow *row1,
                     GtkListBoxRow *row2,
@@ -4827,6 +5666,25 @@ list_box_sort_func (GtkListBoxRow *row1,
     NautilusSidebarRowType place_type_1, place_type_2;
     g_autofree gchar *label_1 = NULL, *label_2 = NULL;
     int index_1, index_2;
+
+    /* A drag's placeholder sits right before or after the row it is over. */
+    {
+        GtkListBoxRow *anchor_1 = g_object_get_data (G_OBJECT (row1), "mako-anchor");
+        GtkListBoxRow *anchor_2 = g_object_get_data (G_OBJECT (row2), "mako-anchor");
+
+        if (anchor_1 != NULL)
+        {
+            gboolean after = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (row1), "mako-after"));
+
+            return anchor_1 == row2 ? (after ? 1 : -1) : list_box_sort_func (anchor_1, row2, user_data);
+        }
+        if (anchor_2 != NULL)
+        {
+            gboolean after = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (row2), "mako-after"));
+
+            return anchor_2 == row1 ? (after ? -1 : 1) : list_box_sort_func (row1, anchor_2, user_data);
+        }
+    }
 
     g_object_get (row1,
                   "label", &label_1,
@@ -4850,6 +5708,16 @@ list_box_sort_func (GtkListBoxRow *row1,
         /* Order by section. That means the order in the enum of section types
          * define the actual order of them in the list */
         return section_type_1 - section_type_2;
+    }
+
+    if (place_type_1 != NAUTILUS_SIDEBAR_ROW_GROUP_HEADER && place_type_2 != NAUTILUS_SIDEBAR_ROW_GROUP_HEADER)
+    {
+        int by_user = compare_user_order (row1, row2);
+
+        if (by_user != 0)
+        {
+            return by_user;
+        }
     }
 
     /* We order the bookmarks sections based on the bookmark index that we
@@ -5036,6 +5904,7 @@ on_empty_area_pressed (GtkGestureClick *gesture,
     gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
     append_sections_section (menu);
     popover = gtk_popover_menu_new_from_model (G_MENU_MODEL (menu));
+    add_density_slider (popover);
     popup_at_point (popover, sidebar->swin, x, y);
 }
 
@@ -5096,6 +5965,17 @@ nautilus_sidebar_init (NautilusSidebar *sidebar)
                              G_CALLBACK (on_order_changed), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-hidden-places",
                              G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
+    /* One's own layout: read before these handlers run (ensure_layout
+     * connects its own first). */
+    ensure_layout ();
+    g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-custom-groups",
+                             G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-group-icons",
+                             G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-row-groups",
+                             G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-row-order",
+                             G_CALLBACK (on_order_changed), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::localsend",
                              G_CALLBACK (update_places), sidebar, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_flier_settings (), "changed::gdrive",
@@ -5867,3 +6747,4 @@ nautilus_sidebar_set_drop_targets_visible (NautilusSidebar *sidebar,
         }
     }
 }
+

@@ -1375,3 +1375,43 @@ columnview > listview > row.group-stub > cell {
   box-shadow: none;
 }
 
+
+/* Overlay scrollbars: wider when hovered, and already when the pointer is
+ * near (.near, set by nautilus-window.c within 48 px; GTK's own range is 5 px). */
+scrollbar.overlay-indicator.vertical.hovering > range > trough > slider,
+scrollbar.overlay-indicator.vertical.near > range > trough > slider { min-width: 12px; }
+scrollbar.overlay-indicator.horizontal.hovering > range > trough > slider,
+scrollbar.overlay-indicator.horizontal.near > range > trough > slider { min-height: 12px; }
+scrollbar.overlay-indicator.vertical.near > range > trough { margin-left: 8px; margin-right: 8px; }
+scrollbar.overlay-indicator.horizontal.near > range > trough { margin-top: 8px; margin-bottom: 8px; }
+scrollbar.overlay-indicator.near > range > trough > slider {
+  outline-color: color-mix(in srgb, var(--scrollbar-outline-color) 60%, transparent);
+}
+scrollbar.overlay-indicator.near > range > trough { background-color: color-mix(in srgb, currentColor 10%, transparent); }
+
+/* Sidebar drag: the drop spot is a thin line in the accent color, not a gap. */
+row.sidebar-placeholder-row.sidebar-placeholder-row.sidebar-placeholder-row
+{
+  min-height: 2px;
+  padding: 0;
+  margin: 1px 8px;
+  border-radius: 2px;
+  background: var(--accent-bg-color);
+  box-shadow: none;
+  outline: none;
+}
+
+/* Group header menu: the icon picker. */
+button.sidebar-icon-choice
+{
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px;
+  margin: 1px;
+}
+button.sidebar-icon-choice.selected
+{
+  background: alpha(var(--accent-bg-color), 0.25);
+  color: var(--accent-color);
+  box-shadow: inset 0 0 0 1px var(--accent-bg-color);
+}

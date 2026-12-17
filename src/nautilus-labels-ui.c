@@ -12,6 +12,7 @@
 
 #include "nautilus-file.h"
 #include "nautilus-labels.h"
+#include "nautilus-sidebar.h"
 #include "nautilus-custom-themes.h"
 #include "nautilus-application.h"
 
@@ -582,6 +583,308 @@ group_switch_new (const char *title,
                   const char *id)
 {
     return list_switch_new ("sidebar-hidden-groups", title, id);
+}
+
+/* ------------------------------------------------ Your sidebar groups
+ *
+ * Groups of one's own: make, rename, delete; add any sidebar place to one,
+ * or take it out again. The same as dragging rows in the sidebar or its
+ * right-click "Move to Group". Rebuilt whenever the settings change. */
+
+static void rebuild_own_groups (AdwPreferencesGroup *group);
+
+static int
+compare_place_names (gconstpointer a,
+                     gconstpointer b,
+                     gpointer      places)
+{
+    /* g_ptr_array_sort_values hands over the elements themselves. */
+    const char *na = g_hash_table_lookup (places, a);
+    const char *nb = g_hash_table_lookup (places, b);
+
+    return g_utf8_collate (na != NULL ? na : "", nb != NULL ? nb : "");
+}
+
+static const char *
+place_name (const char *key)
+{
+    const char *name = g_hash_table_lookup (nautilus_sidebar_get_known_places (), key);
+
+    return name != NULL ? name : key;
+}
+
+static void
+on_own_remove (GtkButton *button)
+{
+    nautilus_sidebar_layout_set_group (g_object_get_data (G_OBJECT (button), "key"), NULL);
+}
+
+static void
+on_own_add (GtkButton *button)
+{
+    GtkWidget *popover = gtk_widget_get_ancestor (GTK_WIDGET (button), GTK_TYPE_POPOVER);
+    g_autofree char *key = g_strdup (g_object_get_data (G_OBJECT (button), "key"));
+    g_autofree char *id = g_strdup (g_object_get_data (G_OBJECT (button), "group-id"));
+
+    if (popover != NULL)
+    {
+        gtk_popover_popdown (GTK_POPOVER (popover));
+    }
+    nautilus_sidebar_layout_set_group (key, id);
+}
+
+static void
+on_own_renamed (const char *title,
+                gpointer    id)
+{
+    nautilus_sidebar_layout_edit_group (id, title);
+}
+
+static void
+on_own_rename (GtkButton *button)
+{
+    nautilus_sidebar_ask_group_name (GTK_WIDGET (button), _("Rename Group"),
+                                     g_object_get_data (G_OBJECT (button), "title"),
+                                     on_own_renamed, g_strdup (g_object_get_data (G_OBJECT (button), "group-id")),
+                                     g_free);
+}
+
+static void
+on_own_delete (GtkButton *button)
+{
+    g_autofree char *id = g_strdup (g_object_get_data (G_OBJECT (button), "group-id"));
+
+    nautilus_sidebar_layout_edit_group (id, NULL);
+}
+
+static void
+on_own_named (const char *title,
+              gpointer    data)
+{
+    g_free (nautilus_sidebar_layout_add_group (title));
+}
+
+static void
+on_own_new (AdwButtonRow *row)
+{
+    nautilus_sidebar_ask_group_name (GTK_WIDGET (row), _("New Sidebar Group"), NULL, on_own_named, NULL, NULL);
+}
+
+static void
+on_own_reset (AdwButtonRow *row)
+{
+    nautilus_sidebar_layout_reset ();
+}
+
+static void
+on_own_expanded (AdwExpanderRow      *row,
+                 GParamSpec          *pspec,
+                 AdwPreferencesGroup *group)
+{
+    GHashTable *open = g_object_get_data (G_OBJECT (group), "open");
+    const char *id = g_object_get_data (G_OBJECT (row), "group-id");
+
+    if (adw_expander_row_get_expanded (row))
+    {
+        g_hash_table_add (open, g_strdup (id));
+    }
+    else
+    {
+        g_hash_table_remove (open, id);
+    }
+}
+
+static GtkWidget *
+icon_button (const char *icon,
+             const char *tooltip)
+{
+    GtkWidget *button = gtk_button_new_from_icon_name (icon);
+
+    gtk_widget_set_tooltip_text (button, tooltip);
+    gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class (button, "flat");
+    return button;
+}
+
+/* The "Add" button's list: every place the sidebar shows, but those
+ * already in the group. */
+static GtkWidget *
+add_menu_button (const char *id,
+                 GHashTable *moved)
+{
+    GHashTable *places = nautilus_sidebar_get_known_places ();
+    g_autoptr (GPtrArray) keys = g_hash_table_get_keys_as_ptr_array (places);
+    GtkWidget *button = gtk_menu_button_new ();
+    GtkWidget *popover = gtk_popover_new ();
+    GtkWidget *scroller = gtk_scrolled_window_new ();
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+
+    g_ptr_array_sort_values_with_data (keys, (GCompareDataFunc) compare_place_names, places);
+    for (guint i = 0; i < keys->len; i++)
+    {
+        const char *key = g_ptr_array_index (keys, i);
+        GtkWidget *item;
+
+        if (g_strcmp0 (g_hash_table_lookup (moved, key), id) == 0)
+        {
+            continue;
+        }
+        item = gtk_button_new_with_label (place_name (key));
+        gtk_widget_add_css_class (item, "flat");
+        gtk_label_set_xalign (GTK_LABEL (gtk_button_get_child (GTK_BUTTON (item))), 0);
+        gtk_widget_set_tooltip_text (item, key);
+        g_object_set_data_full (G_OBJECT (item), "key", g_strdup (key), g_free);
+        g_object_set_data_full (G_OBJECT (item), "group-id", g_strdup (id), g_free);
+        g_signal_connect (item, "clicked", G_CALLBACK (on_own_add), NULL);
+        gtk_box_append (GTK_BOX (box), item);
+    }
+    gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroller), box);
+    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (scroller), TRUE);
+    gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (scroller), 360);
+    gtk_popover_set_child (GTK_POPOVER (popover), scroller);
+    gtk_menu_button_set_popover (GTK_MENU_BUTTON (button), popover);
+    gtk_menu_button_set_label (GTK_MENU_BUTTON (button), _("Add…"));
+    gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text (button, _("Put a sidebar place in this group"));
+    return button;
+}
+
+static void
+rebuild_own_groups (AdwPreferencesGroup *group)
+{
+    GPtrArray *rows = g_object_get_data (G_OBJECT (group), "rows");
+    GHashTable *open = g_object_get_data (G_OBJECT (group), "open");
+    g_autoptr (GVariant) groups = g_settings_get_value (nautilus_flier_settings (), "sidebar-custom-groups");
+    g_autoptr (GVariant) moved_value = g_settings_get_value (nautilus_flier_settings (), "sidebar-row-groups");
+    g_autoptr (GHashTable) moved = g_hash_table_new (g_str_hash, g_str_equal);
+    GVariantIter iter;
+    const char *id, *title, *key;
+    GtkWidget *row;
+
+    for (guint i = 0; i < rows->len; i++)
+    {
+        adw_preferences_group_remove (group, g_ptr_array_index (rows, i));
+    }
+    g_ptr_array_set_size (rows, 0);
+
+    g_variant_iter_init (&iter, moved_value);
+    while (g_variant_iter_next (&iter, "{&s&s}", &key, &id))
+    {
+        g_hash_table_insert (moved, (gpointer) key, (gpointer) id);
+    }
+
+    g_variant_iter_init (&iter, groups);
+    while (g_variant_iter_next (&iter, "(&s&s)", &id, &title))
+    {
+        GtkWidget *expander = adw_expander_row_new ();
+        GtkWidget *button;
+        GHashTableIter members;
+        gpointer k, v;
+        guint n = 0;
+
+        adw_preferences_row_set_title (ADW_PREFERENCES_ROW (expander), title);
+        g_object_set_data_full (G_OBJECT (expander), "group-id", g_strdup (id), g_free);
+
+        g_hash_table_iter_init (&members, moved);
+        while (g_hash_table_iter_next (&members, &k, &v))
+        {
+            GtkWidget *member;
+
+            if (!g_str_equal (v, id))
+            {
+                continue;
+            }
+            member = adw_action_row_new ();
+            adw_preferences_row_set_title (ADW_PREFERENCES_ROW (member), place_name (k));
+            adw_preferences_row_set_use_markup (ADW_PREFERENCES_ROW (member), FALSE);
+            button = icon_button ("list-remove-symbolic", _("Take Out of This Group"));
+            g_object_set_data_full (G_OBJECT (button), "key", g_strdup (k), g_free);
+            g_signal_connect (button, "clicked", G_CALLBACK (on_own_remove), NULL);
+            adw_action_row_add_suffix (ADW_ACTION_ROW (member), button);
+            adw_expander_row_add_row (ADW_EXPANDER_ROW (expander), member);
+            n++;
+        }
+
+        {
+            g_autofree char *subtitle = g_strdup_printf (ngettext ("%u place", "%u places", n), n);
+
+            adw_expander_row_set_subtitle (ADW_EXPANDER_ROW (expander), subtitle);
+        }
+        adw_expander_row_add_suffix (ADW_EXPANDER_ROW (expander), add_menu_button (id, moved));
+        button = icon_button ("document-edit-symbolic", _("Rename Group"));
+        g_object_set_data_full (G_OBJECT (button), "group-id", g_strdup (id), g_free);
+        g_object_set_data_full (G_OBJECT (button), "title", g_strdup (title), g_free);
+        g_signal_connect (button, "clicked", G_CALLBACK (on_own_rename), NULL);
+        adw_expander_row_add_suffix (ADW_EXPANDER_ROW (expander), button);
+        button = icon_button ("user-trash-symbolic", _("Delete Group (its places go back where they were)"));
+        g_object_set_data_full (G_OBJECT (button), "group-id", g_strdup (id), g_free);
+        g_signal_connect (button, "clicked", G_CALLBACK (on_own_delete), NULL);
+        adw_expander_row_add_suffix (ADW_EXPANDER_ROW (expander), button);
+
+        adw_expander_row_set_expanded (ADW_EXPANDER_ROW (expander), g_hash_table_contains (open, id));
+        g_signal_connect (expander, "notify::expanded", G_CALLBACK (on_own_expanded), group);
+        adw_preferences_group_add (group, expander);
+        g_ptr_array_add (rows, expander);
+    }
+
+    row = adw_button_row_new ();
+    adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), _("_New Group…"));
+    adw_preferences_row_set_use_underline (ADW_PREFERENCES_ROW (row), TRUE);
+    adw_button_row_set_start_icon_name (ADW_BUTTON_ROW (row), "list-add-symbolic");
+    g_signal_connect (row, "activated", G_CALLBACK (on_own_new), NULL);
+    adw_preferences_group_add (group, row);
+    g_ptr_array_add (rows, row);
+
+    row = adw_button_row_new ();
+    adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), _("_Reset Order and Moves"));
+    adw_preferences_row_set_use_underline (ADW_PREFERENCES_ROW (row), TRUE);
+    gtk_widget_set_tooltip_text (row, _("Every place back in its own group and order; your groups stay, empty"));
+    g_signal_connect (row, "activated", G_CALLBACK (on_own_reset), NULL);
+    adw_preferences_group_add (group, row);
+    g_ptr_array_add (rows, row);
+}
+
+static gboolean
+rebuild_own_groups_idle (gpointer group)
+{
+    g_object_set_data (group, "rebuild-id", NULL);
+    rebuild_own_groups (group);
+    return G_SOURCE_REMOVE;
+}
+
+/* Not at once: the click that changed it is still going on its button. */
+static void
+schedule_own_groups (AdwPreferencesGroup *group)
+{
+    if (g_object_get_data (G_OBJECT (group), "rebuild-id") == NULL)
+    {
+        guint id = g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, rebuild_own_groups_idle,
+                                    g_object_ref (group), g_object_unref);
+
+        g_object_set_data (G_OBJECT (group), "rebuild-id", GUINT_TO_POINTER (id));
+    }
+}
+
+static GtkWidget *
+own_groups_new (void)
+{
+    GtkWidget *group = adw_preferences_group_new ();
+
+    adw_preferences_group_set_title (ADW_PREFERENCES_GROUP (group), _("Your Groups"));
+    adw_preferences_group_set_description (ADW_PREFERENCES_GROUP (group),
+                                           _("Groups of your own, such as “Remote” for Google Drive, GitHub and LocalSend. "
+                                             "You can also drag any place in the sidebar to another spot or group, or right-click it, Move to Group."));
+    g_object_set_data_full (G_OBJECT (group), "rows", g_ptr_array_new (), (GDestroyNotify) g_ptr_array_unref);
+    g_object_set_data_full (G_OBJECT (group), "open",
+                            g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL),
+                            (GDestroyNotify) g_hash_table_unref);
+    rebuild_own_groups (ADW_PREFERENCES_GROUP (group));
+    g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-custom-groups",
+                             G_CALLBACK (schedule_own_groups), group, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::sidebar-row-groups",
+                             G_CALLBACK (schedule_own_groups), group, G_CONNECT_SWAPPED);
+    return group;
 }
 
 static void
@@ -1395,6 +1698,8 @@ nautilus_labels_add_preferences_pages (AdwPreferencesDialog *dialog,
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), group_switch_new (_("_Recent Folders"), "recent"));
     adw_preferences_group_add (ADW_PREFERENCES_GROUP (group), group_switch_new (_("_Tags"), "tags"));
     adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (group));
+
+    adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (own_groups_new ()));
 
     /* What the Places section holds */
     group = adw_preferences_group_new ();

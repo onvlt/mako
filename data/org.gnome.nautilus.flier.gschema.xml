@@ -337,6 +337,11 @@
       <summary>Sidebar colors</summary>
       <description>Icon color slot (0-7, in the folder color scheme) of sidebar rows, by row: its uri, "group:ID" for a group header or "name:LABEL".</description>
     </key>
+    <key type="a{ss}" name="sidebar-group-icons">
+      <default>{}</default>
+      <summary>Sidebar group icons</summary>
+      <description>Icon name per sidebar group id, picked in the group header's menu. Groups not named keep their own icon.</description>
+    </key>
     <key type="as" name="sidebar-hidden-places">
       <default>['music']</default>
       <summary>Hidden places</summary>
@@ -351,6 +356,21 @@
       <default>['recent']</default>
       <summary>Folded sidebar groups</summary>
       <description>The sidebar groups that are folded away.</description>
+    </key>
+    <key type="a(ss)" name="sidebar-custom-groups">
+      <default>[]</default>
+      <summary>Sidebar groups of your own</summary>
+      <description>Groups made in Preferences or the sidebar, as (id, title) in the order made. What goes in them is in sidebar-row-groups.</description>
+    </key>
+    <key type="a{ss}" name="sidebar-row-groups">
+      <default>{}</default>
+      <summary>Sidebar rows moved to another group</summary>
+      <description>For each sidebar row moved out of its own group (by its key: the place's URI, tag:NAME for tags), the id of the group it is in now.</description>
+    </key>
+    <key type="as" name="sidebar-row-order">
+      <default>[]</default>
+      <summary>Sidebar row order</summary>
+      <description>Sidebar rows by key, in the order they were dragged to. Rows not named keep their own order after these.</description>
     </key>
     <key type="b" name="menu-shortcuts">
       <default>true</default>
