@@ -157,6 +157,7 @@ struct _NautilusFilesView
     NautilusListBase *list_base;
 
     gboolean loading_group_by;
+    gboolean shared_group_by;   /* column view: one grouping for every column */
 
     NautilusWindowSlot *slot;
     NautilusDirectory *directory;
@@ -2658,8 +2659,13 @@ action_group_by (GSimpleAction *action,
 
     g_simple_action_set_state (action, value);
 
-    /* Remembered per folder. */
-    if (!self->loading_group_by && self->directory_as_file != NULL)
+    /* Remembered per folder; in column view, for all the columns. */
+    if (!self->loading_group_by && self->shared_group_by)
+    {
+        g_settings_set_string (nautilus_flier_settings (), "columns-group-by",
+                               g_variant_get_string (value, NULL));
+    }
+    else if (!self->loading_group_by && self->directory_as_file != NULL)
     {
         nautilus_file_set_metadata (self->directory_as_file, NAUTILUS_METADATA_KEY_GROUP_BY,
                                     "none", g_variant_get_string (value, NULL));
@@ -2683,13 +2689,54 @@ action_group_by_next (GSimpleAction *action,
 static void
 update_group_by_from_metadata (NautilusFilesView *self)
 {
-    const char *mode = nautilus_file_get_metadata (self->directory_as_file,
-                                                   NAUTILUS_METADATA_KEY_GROUP_BY, "none");
+    g_autofree char *shared = NULL;
+    const char *mode;
+
+    if (self->shared_group_by)
+    {
+        shared = g_settings_get_string (nautilus_flier_settings (), "columns-group-by");
+        mode = shared;
+    }
+    else if (self->directory_as_file != NULL)
+    {
+        mode = nautilus_file_get_metadata (self->directory_as_file,
+                                           NAUTILUS_METADATA_KEY_GROUP_BY, "none");
+    }
+    else
+    {
+        return;
+    }
 
     self->loading_group_by = TRUE;
     g_action_group_change_action_state (self->view_action_group, "group-by",
                                         g_variant_new_string (mode != NULL ? mode : "none"));
     self->loading_group_by = FALSE;
+}
+
+/* Column view groups every column alike: the grouping is the column view's,
+ * not each folder's. */
+void
+nautilus_files_view_set_shared_group_by (NautilusFilesView *self,
+                                         gboolean           shared)
+{
+    g_return_if_fail (NAUTILUS_IS_FILES_VIEW (self));
+
+    shared = !!shared;
+    if (self->shared_group_by == shared)
+    {
+        return;
+    }
+    self->shared_group_by = shared;
+    update_group_by_from_metadata (self);
+}
+
+static void
+on_shared_group_by_changed (NautilusFilesView *self)
+{
+    if (self->shared_group_by)
+    {
+        update_group_by_from_metadata (self);
+    }
 }
 
 static void
@@ -9847,6 +9894,9 @@ nautilus_files_view_init (NautilusFilesView *self)
     GtkShortcut *shortcut;
     gchar *templates_uri;
     GdkClipboard *clipboard;
+
+    g_signal_connect_object (nautilus_flier_settings (), "changed::columns-group-by",
+                             G_CALLBACK (on_shared_group_by_changed), self, G_CONNECT_SWAPPED);
 
     /* An online-only Drive folder's page follows the sync's state. */
     g_signal_connect_object (nautilus_gdrive_get (), "changed",

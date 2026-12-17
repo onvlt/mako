@@ -82,6 +82,18 @@
       <summary>Starred column in list and tree view</summary>
       <description>Show the star for starring files on every row in the list and tree views. Can also be switched in the column headers' right-click menu and Visible Columns.</description>
     </key>
+    <key type="s" name="columns-group-by">
+      <choices>
+        <choice value="none"/>
+        <choice value="date"/>
+        <choice value="name"/>
+        <choice value="rating"/>
+        <choice value="kind"/>
+      </choices>
+      <default>'none'</default>
+      <summary>Grouping in column view</summary>
+      <description>How every column of the column view is grouped (Ctrl+G there); the other views remember it per folder.</description>
+    </key>
     <key type="b" name="columns-stars">
       <default>false</default>
       <summary>Stars in column view</summary>

@@ -33,4 +33,10 @@ GtkSorter       *nautilus_group_sorter_new     (NautilusGroupBy  mode);
 char            *nautilus_group_get_label      (NautilusGroupBy  mode,
                                                 NautilusFile    *file);
 
+/* The same for lists of GFileInfo (the column view's side columns), which
+ * need time::modified, standard::content-type and xattr::baloo.rating. */
+GtkSorter       *nautilus_group_info_sorter_new (NautilusGroupBy  mode);
+char            *nautilus_group_get_info_label  (NautilusGroupBy  mode,
+                                                 GFileInfo       *info);
+
 G_END_DECLS

@@ -98,10 +98,8 @@ date_marks_init (DateMarks *marks)
 
 static int
 date_key (const DateMarks *marks,
-          NautilusFile    *file)
+          time_t           mtime)
 {
-    time_t mtime = nautilus_file_get_mtime (file);
-
     if (mtime <= 0)
     {
         return DATE_UNKNOWN;
@@ -198,9 +196,8 @@ date_label (const DateMarks *marks,
 /* The first letter, upper case and without accents; '#' for digits and
  * the like, which come first. */
 static int
-name_key (NautilusFile *file)
+name_key (const char *name)
 {
-    const char *name = nautilus_file_get_display_name (file);
     gunichar c = name != NULL ? g_utf8_get_char_validated (name, -1) : 0;
     gunichar base[4];
 
@@ -238,16 +235,14 @@ enum
 };
 
 static int
-kind_key (NautilusFile *file)
+kind_key (gboolean    directory,
+          const char *mime)
 {
-    const char *mime;
-
-    if (nautilus_file_is_directory (file))
+    if (directory)
     {
         return KIND_FOLDER;
     }
 
-    mime = nautilus_file_get_mime_type (file);
     if (mime == NULL)
     {
         return KIND_OTHER;
@@ -342,34 +337,42 @@ typedef struct
     DateMarks marks;
 } GroupData;
 
+/* What an item is grouped by, from a NautilusFile or a GFileInfo. */
+typedef struct
+{
+    time_t mtime;
+    const char *name;
+    guint rating;
+    gboolean directory;
+    const char *mime;
+} GroupFacts;
+
 static int
-group_key (NautilusGroupBy  mode,
-           const DateMarks *marks,
-           NautilusFile    *file)
+facts_key (NautilusGroupBy   mode,
+           const DateMarks  *marks,
+           const GroupFacts *facts)
 {
     switch (mode)
     {
         case NAUTILUS_GROUP_BY_DATE:
         {
-            return date_key (marks, file);
+            return date_key (marks, facts->mtime);
         }
 
         case NAUTILUS_GROUP_BY_NAME:
         {
-            return name_key (file);
+            return name_key (facts->name);
         }
 
         case NAUTILUS_GROUP_BY_RATING:
         {
             /* Most stars first, unrated last. */
-            guint rating = nautilus_file_get_rating (file);
-
-            return rating > 0 ? 5 - (int) rating : 6;
+            return facts->rating > 0 ? 5 - (int) facts->rating : 6;
         }
 
         case NAUTILUS_GROUP_BY_KIND:
         {
-            return kind_key (file);
+            return kind_key (facts->directory, facts->mime);
         }
 
         default:
@@ -377,6 +380,99 @@ group_key (NautilusGroupBy  mode,
             return 0;
         }
     }
+}
+
+static int
+group_key (NautilusGroupBy  mode,
+           const DateMarks *marks,
+           NautilusFile    *file)
+{
+    GroupFacts facts = { 0 };
+
+    /* Only what the mode needs: the MIME type can cost a lookup. */
+    switch (mode)
+    {
+        case NAUTILUS_GROUP_BY_DATE:
+        {
+            facts.mtime = nautilus_file_get_mtime (file);
+        }
+        break;
+
+        case NAUTILUS_GROUP_BY_NAME:
+        {
+            facts.name = nautilus_file_get_display_name (file);
+        }
+        break;
+
+        case NAUTILUS_GROUP_BY_RATING:
+        {
+            facts.rating = nautilus_file_get_rating (file);
+        }
+        break;
+
+        case NAUTILUS_GROUP_BY_KIND:
+        {
+            facts.directory = nautilus_file_is_directory (file);
+            facts.mime = facts.directory ? NULL : nautilus_file_get_mime_type (file);
+        }
+        break;
+
+        default:
+        {
+        }
+        break;
+    }
+    return facts_key (mode, marks, &facts);
+}
+
+static int
+info_key (NautilusGroupBy  mode,
+          const DateMarks *marks,
+          GFileInfo       *info)
+{
+    GroupFacts facts = { 0 };
+
+    switch (mode)
+    {
+        case NAUTILUS_GROUP_BY_DATE:
+        {
+            facts.mtime = (time_t) g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_TIME_MODIFIED);
+        }
+        break;
+
+        case NAUTILUS_GROUP_BY_NAME:
+        {
+            facts.name = g_file_info_get_display_name (info);
+        }
+        break;
+
+        case NAUTILUS_GROUP_BY_RATING:
+        {
+            const char *raw = g_file_info_get_attribute_string (info, "xattr::baloo.rating");
+
+            /* Baloo stores 0-10, two per star. */
+            facts.rating = raw != NULL ? MIN ((g_ascii_strtoull (raw, NULL, 10) + 1) / 2, 5) : 0;
+        }
+        break;
+
+        case NAUTILUS_GROUP_BY_KIND:
+        {
+            facts.directory = g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY;
+            if (!facts.directory)
+            {
+                facts.mime = g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE)
+                             ? g_file_info_get_content_type (info)
+                             : g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE);
+            }
+        }
+        break;
+
+        default:
+        {
+        }
+        break;
+    }
+    return facts_key (mode, marks, &facts);
 }
 
 /* Expanded folders' contents stay with their folder. */
@@ -436,21 +532,70 @@ nautilus_group_sorter_new (NautilusGroupBy mode)
     return GTK_SORTER (gtk_custom_sorter_new (compare_groups, data, g_free));
 }
 
+static char *
+key_label (NautilusGroupBy  mode,
+           const DateMarks *marks,
+           int              key);
+
 char *
 nautilus_group_get_label (NautilusGroupBy  mode,
                           NautilusFile    *file)
 {
     DateMarks marks;
-    int key;
 
     date_marks_init (&marks);
-    key = group_key (mode, &marks, file);
+    return key_label (mode, &marks, group_key (mode, &marks, file));
+}
 
+char *
+nautilus_group_get_info_label (NautilusGroupBy  mode,
+                               GFileInfo       *info)
+{
+    DateMarks marks;
+
+    date_marks_init (&marks);
+    return key_label (mode, &marks, info_key (mode, &marks, info));
+}
+
+static int
+compare_info_groups (gconstpointer a,
+                     gconstpointer b,
+                     gpointer      user_data)
+{
+    GroupData *data = user_data;
+    int key_a = info_key (data->mode, &data->marks, G_FILE_INFO ((gpointer) a));
+    int key_b = info_key (data->mode, &data->marks, G_FILE_INFO ((gpointer) b));
+
+    return (key_a > key_b) - (key_a < key_b);
+}
+
+GtkSorter *
+nautilus_group_info_sorter_new (NautilusGroupBy mode)
+{
+    GroupData *data;
+
+    if (mode == NAUTILUS_GROUP_BY_NONE || mode >= NAUTILUS_GROUP_BY_N_MODES)
+    {
+        return NULL;
+    }
+
+    data = g_new0 (GroupData, 1);
+    data->mode = mode;
+    date_marks_init (&data->marks);
+
+    return GTK_SORTER (gtk_custom_sorter_new (compare_info_groups, data, g_free));
+}
+
+static char *
+key_label (NautilusGroupBy  mode,
+           const DateMarks *marks,
+           int              key)
+{
     switch (mode)
     {
         case NAUTILUS_GROUP_BY_DATE:
         {
-            return date_label (&marks, key);
+            return date_label (marks, key);
         }
 
         case NAUTILUS_GROUP_BY_NAME:

@@ -30,7 +30,9 @@
 #include <adwaita.h>
 #include <glib/gi18n.h>
 
+#include "nautilus-dnd.h"
 #include "nautilus-file.h"
+#include "nautilus-grouping.h"
 #include "nautilus-files-view.h"
 #include "nautilus-global-preferences.h"
 #include "nautilus-grid-view.h"
@@ -60,7 +62,11 @@
     G_FILE_ATTRIBUTE_STANDARD_ICON "," \
     "metadata::" NAUTILUS_METADATA_KEY_FOLDER_COLOR "," \
     G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN "," \
-    G_FILE_ATTRIBUTE_STANDARD_IS_BACKUP
+    G_FILE_ATTRIBUTE_STANDARD_IS_BACKUP "," \
+    /* For grouping like the middle column. */ \
+    G_FILE_ATTRIBUTE_TIME_MODIFIED "," \
+    G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE "," \
+    "xattr::baloo.rating"
 
 struct _NautilusColumns
 {
@@ -183,8 +189,12 @@ typedef struct
     char *highlight;      /* name of the child on the way down, if any */
     GtkSingleSelection *selection;
     GtkDirectoryList *list;
+    GtkSortListModel *sorted;
     GtkWidget *view;
     int icon_size;        /* the list view's, when the column was made */
+    NautilusGroupBy group_by;
+    guint hover_id;       /* dragging over a folder: going into it soon */
+    GtkWidget *drop_row;  /* weak: the folder row a drop would go into */
 } Column;
 
 static void
@@ -193,6 +203,8 @@ column_free (Column *column)
     GPtrArray *recent = column->columns != NULL ? column->columns->recent_lists : NULL;
 
     g_signal_handlers_disconnect_by_data (column->list, column);
+    g_clear_handle_id (&column->hover_id, g_source_remove);
+    g_clear_weak_pointer (&column->drop_row);
     /* Kept for a while, read and monitored, so that the folder can come
      * back in a column at once. */
     if (recent != NULL && !gtk_directory_list_is_loading (column->list) &&
@@ -279,6 +291,8 @@ filter_info (gpointer item,
 }
 
 static void on_row_pressed (GtkGestureClick *gesture, int n_press, double x, double y, GtkListItem *item);
+static void on_row_released (GtkGestureClick *gesture, int n_press, double x, double y, GtkListItem *item);
+static void setup_row_dnd (Column *column, GtkListItem *item, GtkWidget *box);
 
 static void
 setup_row (GtkSignalListItemFactory *factory,
@@ -313,7 +327,10 @@ setup_row (GtkSignalListItemFactory *factory,
 
     g_object_set_data (G_OBJECT (click), "column", column);
     g_signal_connect (click, "pressed", G_CALLBACK (on_row_pressed), item);
+    g_signal_connect (click, "released", G_CALLBACK (on_row_released), item);
     gtk_widget_add_controller (box, GTK_EVENT_CONTROLLER (click));
+
+    setup_row_dnd (column, item, box);
 }
 
 /* Fills a row's box for @info at the column's icon size. */
@@ -471,15 +488,400 @@ on_row_pressed (GtkGestureClick *gesture,
         return;
     }
 
-    gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
     if (n_press == 2)
     {
+        gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
         open_info (column, info);
     }
     else if (n_press == 1)
     {
-        reveal_info (column, info);
+        /* Shown on release: a press may start a drag, which showing it
+         * would end (the column itself can go away). */
+        gtk_single_selection_set_selected (column->selection, gtk_list_item_get_position (item));
     }
+}
+
+static void
+on_row_released (GtkGestureClick *gesture,
+                 int              n_press,
+                 double           x,
+                 double           y,
+                 GtkListItem     *item)
+{
+    Column *column = g_object_get_data (G_OBJECT (gesture), "column");
+    GFileInfo *info = row_info (item);
+
+    if (info == NULL || column == NULL || n_press != 1)
+    {
+        return;
+    }
+    gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    reveal_info (column, info);
+}
+
+/* ------------------------------------------------------------ Drag and drop
+ *
+ * Like the list view: rows drag out as files, folders take drops, and so does
+ * a column's empty space (into its folder). Held over a folder for a moment
+ * while dragging, a column goes into it. */
+
+static NautilusFilesView *files_view (NautilusColumns *self);
+
+static GFile *
+info_location (Column    *column,
+               GFileInfo *info)
+{
+    return g_file_get_child (column->directory, g_file_info_get_name (info));
+}
+
+static GdkContentProvider *
+on_row_drag_prepare (GtkDragSource *source,
+                     double         x,
+                     double         y,
+                     GtkListItem   *item)
+{
+    Column *column = g_object_get_data (G_OBJECT (source), "column");
+    GFileInfo *info = row_info (item);
+    g_autoslist (GFile) files = NULL;
+    GIcon *gicon;
+
+    if (info == NULL || column == NULL)
+    {
+        return NULL;
+    }
+
+    files = g_slist_prepend (NULL, info_location (column, info));
+    gicon = g_file_info_get_icon (info);
+    if (gicon != NULL)
+    {
+        GtkWidget *widget = gtk_event_controller_get_widget (GTK_EVENT_CONTROLLER (source));
+        g_autoptr (NautilusIconInfo) icon_info = nautilus_icon_info_lookup (gicon, NAUTILUS_DRAG_SURFACE_ICON_SIZE,
+                                                                           gtk_widget_get_scale_factor (widget));
+        g_autoptr (GdkPaintable) paintable = nautilus_icon_info_get_paintable (icon_info);
+
+        if (paintable != NULL)
+        {
+            gtk_drag_source_set_icon (source, paintable, 0, 0);
+        }
+    }
+    gtk_drag_source_set_actions (source, GDK_ACTION_ALL | GDK_ACTION_ASK);
+
+    return gdk_content_provider_new_typed (GDK_TYPE_FILE_LIST, files);
+}
+
+/* Nautilus decides from what it knows of the folder, and folders in the
+ * right column usually haven't been read by it: then ask GIO, once per
+ * folder and dragged file (this runs on every pointer move). */
+static GdkDragAction
+preferred_action (GFile *target,
+                  GFile *dropped)
+{
+    static GFile *last_target, *last_dropped;
+    static GdkDragAction last_action;
+    g_autoptr (NautilusFile) file = nautilus_file_get (target);
+    g_autoptr (GFileInfo) info = NULL;
+    GdkDragAction action;
+
+    if (nautilus_file_check_if_ready (file, NAUTILUS_FILE_ATTRIBUTE_INFO))
+    {
+        return nautilus_dnd_get_preferred_action (file, dropped);
+    }
+    if (last_target != NULL && g_file_equal (last_target, target) &&
+        ((dropped == NULL && last_dropped == NULL) ||
+         (dropped != NULL && last_dropped != NULL && g_file_equal (dropped, last_dropped))))
+    {
+        return last_action;
+    }
+
+    info = g_file_query_info (target, G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE ","
+                              G_FILE_ATTRIBUTE_ID_FILESYSTEM, G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    if (info == NULL || g_file_info_get_file_type (info) != G_FILE_TYPE_DIRECTORY ||
+        (g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE) &&
+         !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE)))
+    {
+        action = 0;
+    }
+    else if (dropped == NULL)
+    {
+        action = GDK_ACTION_COPY;
+    }
+    else
+    {
+        /* Like Nautilus: move on the same file system, else copy. */
+        g_autoptr (GFileInfo) source = g_file_query_info (dropped, G_FILE_ATTRIBUTE_ID_FILESYSTEM,
+                                                         G_FILE_QUERY_INFO_NONE, NULL, NULL);
+        const char *fs = g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_ID_FILESYSTEM);
+        const char *source_fs = source != NULL
+                                ? g_file_info_get_attribute_string (source, G_FILE_ATTRIBUTE_ID_FILESYSTEM)
+                                : NULL;
+
+        action = fs != NULL && g_strcmp0 (fs, source_fs) == 0 ? GDK_ACTION_MOVE : GDK_ACTION_COPY;
+    }
+
+    g_set_object (&last_target, target);
+    g_set_object (&last_dropped, dropped);
+    last_action = action;
+    /* Next time Nautilus knows it itself. */
+    nautilus_file_call_when_ready (file, NAUTILUS_FILE_ATTRIBUTE_INFO, NULL, NULL);
+    return action;
+}
+
+/* What a drop of @value on @target would do, as the list view decides it. */
+static GdkDragAction
+drop_action (GFile        *target,
+             const GValue *value)
+{
+
+    if (value != NULL && G_VALUE_HOLDS (value, GDK_TYPE_FILE_LIST))
+    {
+        GSList *dropped = g_value_get_boxed (value);
+
+        for (GSList *l = dropped; l != NULL; l = l->next)
+        {
+            /* Not into itself or where it already is. */
+            if (g_file_equal (l->data, target) || g_file_has_prefix (target, l->data))
+            {
+                return 0;
+            }
+        }
+        return preferred_action (target, dropped != NULL ? dropped->data : NULL);
+    }
+    if (value != NULL && (G_VALUE_HOLDS (value, G_TYPE_STRING) || G_VALUE_HOLDS (value, GDK_TYPE_TEXTURE)))
+    {
+        return GDK_ACTION_COPY;
+    }
+    return preferred_action (target, NULL);
+}
+
+static gboolean
+perform_drop (Column        *column,
+              GtkDropTarget *target,
+              const GValue  *value,
+              GFile         *location)
+{
+    NautilusFilesView *view = files_view (column->columns);
+    GdkDragAction actions = gdk_drop_get_actions (gtk_drop_target_get_current_drop (target));
+
+    g_clear_handle_id (&column->hover_id, g_source_remove);
+    if (view == NULL || location == NULL)
+    {
+        return FALSE;
+    }
+    return nautilus_dnd_perform_drop (view, value, actions, location);
+}
+
+#define SPRING_TIMEOUT 900     /* held still over a folder: go into it */
+#define ROW_SLOP 6              /* px: the gaps between rows belong to the nearest row */
+
+/* The row widget under @y in the column's list (gaps go to the nearest
+ * row), and the file it shows. */
+static GtkWidget *
+row_at (Column     *column,
+        double      y,
+        GFileInfo **info_out)
+{
+    GtkWidget *best = NULL;
+    double best_distance = ROW_SLOP + 1;
+
+    *info_out = NULL;
+    for (GtkWidget *row = gtk_widget_get_first_child (column->view); row != NULL;
+         row = gtk_widget_get_next_sibling (row))
+    {
+        GtkWidget *box = gtk_widget_get_first_child (row);
+        graphene_rect_t bounds;
+        double distance;
+
+        if (box == NULL || g_object_get_data (G_OBJECT (box), "info") == NULL ||
+            !gtk_widget_get_child_visible (row) ||
+            !gtk_widget_compute_bounds (row, column->view, &bounds))
+        {
+            continue;
+        }
+        if (y < bounds.origin.y)
+        {
+            distance = bounds.origin.y - y;
+        }
+        else if (y > bounds.origin.y + bounds.size.height)
+        {
+            distance = y - (bounds.origin.y + bounds.size.height);
+        }
+        else
+        {
+            distance = 0;
+        }
+        if (distance < best_distance)
+        {
+            best_distance = distance;
+            best = row;
+        }
+    }
+    if (best != NULL)
+    {
+        *info_out = g_object_get_data (G_OBJECT (gtk_widget_get_first_child (best)), "info");
+    }
+    return best;
+}
+
+static void
+set_drop_row (Column    *column,
+              GtkWidget *row)
+{
+    if (column->drop_row == row)
+    {
+        return;
+    }
+    if (column->drop_row != NULL)
+    {
+        gtk_widget_remove_css_class (column->drop_row, "drop-target");
+    }
+    g_clear_handle_id (&column->hover_id, g_source_remove);
+    /* Weak: rows get recycled or go away. */
+    g_set_weak_pointer (&column->drop_row, row);
+    if (row != NULL)
+    {
+        gtk_widget_add_css_class (row, "drop-target");
+    }
+}
+
+/* Held still over a folder: the columns go into it, so the drop can go deeper. */
+static gboolean
+on_spring_timeout (gpointer user_data)
+{
+    Column *column = user_data;
+    GtkWidget *row = column->drop_row;
+    GtkWidget *box = row != NULL ? gtk_widget_get_first_child (row) : NULL;
+    GFileInfo *info = box != NULL ? g_object_get_data (G_OBJECT (box), "info") : NULL;
+
+    column->hover_id = 0;
+    if (info != NULL && g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY)
+    {
+        g_autoptr (GFileInfo) held = g_object_ref (info);
+        g_autoptr (GFile) location = info_location (column, info);
+
+        /* The folder on the way down is already the middle column. */
+        if (column->columns->shown_location == NULL ||
+            !g_file_equal (location, column->columns->shown_location))
+        {
+            open_info (column, held);
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/* Where a drop at @y goes: the folder under it, else the column's folder.
+ * Lights up that folder's row, or the whole column. */
+static GdkDragAction
+track_drop (Column        *column,
+            GtkDropTarget *target,
+            double         y,
+            GFile        **location_out)
+{
+    const GValue *value = gtk_drop_target_get_value (target);
+    GFileInfo *info = NULL;
+    GtkWidget *row = row_at (column, y, &info);
+    GdkDragAction action = 0;
+
+    if (row != NULL && info != NULL && g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY)
+    {
+        g_autoptr (GFile) folder = info_location (column, info);
+
+        action = drop_action (folder, value);
+        if (action != 0)
+        {
+            gboolean changed = column->drop_row != row;
+
+            set_drop_row (column, row);
+            gtk_widget_remove_css_class (column->view, "drop-into");
+            if (changed)
+            {
+                column->hover_id = g_timeout_add (SPRING_TIMEOUT, on_spring_timeout, column);
+            }
+            if (location_out != NULL)
+            {
+                *location_out = g_steal_pointer (&folder);
+            }
+            return action;
+        }
+    }
+
+    set_drop_row (column, NULL);
+    action = drop_action (column->directory, value);
+    if (action != 0)
+    {
+        gtk_widget_add_css_class (column->view, "drop-into");
+        if (location_out != NULL)
+        {
+            *location_out = g_object_ref (column->directory);
+        }
+    }
+    else
+    {
+        gtk_widget_remove_css_class (column->view, "drop-into");
+    }
+    return action;
+}
+
+static GdkDragAction
+on_column_drop_motion (GtkDropTarget *target,
+                       double         x,
+                       double         y,
+                       Column        *column)
+{
+    return track_drop (column, target, y, NULL);
+}
+
+static void
+on_column_drop_leave (GtkDropTarget *target,
+                      Column        *column)
+{
+    set_drop_row (column, NULL);
+    gtk_widget_remove_css_class (column->view, "drop-into");
+}
+
+static gboolean
+on_column_drop (GtkDropTarget *target,
+                const GValue  *value,
+                double         x,
+                double         y,
+                Column        *column)
+{
+    g_autoptr (GFile) location = NULL;
+    GdkDragAction action = track_drop (column, target, y, &location);
+
+    on_column_drop_leave (target, column);
+    if (action == 0 || location == NULL)
+    {
+        return FALSE;
+    }
+    return perform_drop (column, target, value, location);
+}
+
+static void
+setup_row_dnd (Column      *column,
+               GtkListItem *item,
+               GtkWidget   *box)
+{
+    GtkDragSource *source = gtk_drag_source_new ();
+
+    g_object_set_data (G_OBJECT (source), "column", column);
+    g_signal_connect (source, "prepare", G_CALLBACK (on_row_drag_prepare), item);
+    gtk_widget_add_controller (box, GTK_EVENT_CONTROLLER (source));
+}
+
+/* One drop target for the whole column: it picks the row itself, so there
+ * are no dead gaps between rows and the target follows the pointer at once. */
+static void
+setup_column_drop (Column *column)
+{
+    GtkDropTarget *drop = gtk_drop_target_new (G_TYPE_INVALID, GDK_ACTION_ALL | GDK_ACTION_ASK);
+
+    gtk_drop_target_set_preload (drop, TRUE);
+    gtk_drop_target_set_gtypes (drop, (GType[3]) { GDK_TYPE_TEXTURE, GDK_TYPE_FILE_LIST, G_TYPE_STRING }, 3);
+    g_signal_connect (drop, "enter", G_CALLBACK (on_column_drop_motion), column);
+    g_signal_connect (drop, "motion", G_CALLBACK (on_column_drop_motion), column);
+    g_signal_connect (drop, "leave", G_CALLBACK (on_column_drop_leave), column);
+    g_signal_connect (drop, "drop", G_CALLBACK (on_column_drop), column);
+    gtk_widget_add_controller (column->view, GTK_EVENT_CONTROLLER (drop));
 }
 
 /* Enter on a row: as a double click. */
@@ -571,6 +973,77 @@ list_icon_size (NautilusColumns *self)
     }
 }
 
+/* ------------------------------------------------------------ Groups
+ *
+ * Column view groups every column the same way (columns-group-by, set with
+ * Ctrl+G or the view menu while in column view), with headings like the
+ * middle column's. Only the middle column folds its groups. */
+
+static NautilusGroupBy
+columns_group_by (void)
+{
+    g_autofree char *mode = g_settings_get_string (nautilus_flier_settings (), "columns-group-by");
+
+    return nautilus_group_by_from_string (mode);
+}
+
+static void
+setup_column_header (GtkSignalListItemFactory *factory,
+                     GtkListHeader            *header,
+                     gpointer                  user_data)
+{
+    GtkWidget *label = gtk_label_new (NULL);
+
+    gtk_label_set_xalign (GTK_LABEL (label), 0);
+    gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class (label, "miller-group-header");
+    gtk_list_header_set_child (header, label);
+}
+
+static void
+bind_column_header (GtkSignalListItemFactory *factory,
+                    GtkListHeader            *header,
+                    Column                   *column)
+{
+    GFileInfo *info = gtk_list_header_get_item (header);
+    g_autofree char *label = NULL;
+    g_autofree char *escaped = NULL;
+    g_autofree char *text = NULL;
+
+    if (info == NULL)
+    {
+        return;
+    }
+    label = nautilus_group_get_info_label (column->group_by, info);
+    escaped = g_markup_escape_text (label != NULL ? label : "", -1);
+    text = g_strdup_printf ("%s  <span weight='normal' alpha='55%%'>%u</span>",
+                            escaped, gtk_list_header_get_n_items (header));
+    gtk_label_set_markup (GTK_LABEL (gtk_list_header_get_child (header)), text);
+}
+
+static void
+group_column (Column          *column,
+              NautilusGroupBy  mode)
+{
+    g_autoptr (GtkSorter) sorter = NULL;
+    g_autoptr (GtkListItemFactory) factory = NULL;
+
+    if (column == NULL || column->group_by == mode)
+    {
+        return;
+    }
+    column->group_by = mode;
+    sorter = nautilus_group_info_sorter_new (mode);
+    gtk_sort_list_model_set_section_sorter (column->sorted, sorter);
+    if (sorter != NULL)
+    {
+        factory = gtk_signal_list_item_factory_new ();
+        g_signal_connect (factory, "setup", G_CALLBACK (setup_column_header), column);
+        g_signal_connect (factory, "bind", G_CALLBACK (bind_column_header), column);
+    }
+    gtk_list_view_set_header_factory (GTK_LIST_VIEW (column->view), factory);
+}
+
 static char *
 column_title (GFile *directory)
 {
@@ -614,6 +1087,7 @@ column_new (NautilusColumns *self,
 
     filtered = gtk_filter_list_model_new (G_LIST_MODEL (column->list), filter);
     sorted = gtk_sort_list_model_new (G_LIST_MODEL (filtered), sorter);
+    column->sorted = sorted;
     column->selection = gtk_single_selection_new (G_LIST_MODEL (sorted));
     gtk_single_selection_set_autoselect (column->selection, FALSE);
     gtk_single_selection_set_can_unselect (column->selection, TRUE);
@@ -629,6 +1103,8 @@ column_new (NautilusColumns *self,
     g_signal_connect (view, "activate", G_CALLBACK (on_activate), column);
     gtk_widget_add_css_class (view, "navigation-sidebar");
     gtk_widget_add_css_class (view, "miller-column");
+    column->group_by = NAUTILUS_GROUP_BY_N_MODES;   /* none set yet */
+    group_column (column, columns_group_by ());
 
     gtk_label_set_ellipsize (GTK_LABEL (title), PANGO_ELLIPSIZE_MIDDLE);
     gtk_label_set_xalign (GTK_LABEL (title), 0);
@@ -642,6 +1118,8 @@ column_new (NautilusColumns *self,
     gtk_box_append (GTK_BOX (box), title);
     gtk_box_append (GTK_BOX (box), scroller);
     gtk_widget_add_css_class (box, "miller-column-box");
+
+setup_column_drop (column);
     g_object_set_data_full (G_OBJECT (box), "column", column, (GDestroyNotify) column_free);
 
     /* Already read: no loading to wait for. */
@@ -704,6 +1182,26 @@ resize_columns (NautilusColumns *self)
         resize_column (column_of (self->cover), size);
     }
     self->built_icon_size = size;
+}
+
+static void
+on_columns_group_by_changed (NautilusColumns *self)
+{
+    NautilusGroupBy mode = columns_group_by ();
+
+    for (guint i = 0; i < self->parents->len; i++)
+    {
+        group_column (column_of (g_ptr_array_index (self->parents, i)), mode);
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child (self->child_column); child != NULL;
+         child = gtk_widget_get_next_sibling (child))
+    {
+        group_column (column_of (child), mode);
+    }
+    if (self->cover != NULL)
+    {
+        group_column (column_of (self->cover), mode);
+    }
 }
 
 static void
@@ -1120,6 +1618,10 @@ on_view_changed (NautilusColumns *self)
     if (self->slot != NULL && view != NULL)
     {
         nautilus_graph_set_active (self->slot, self->mode == NAUTILUS_COLUMNS_MODE_GRAPH);
+    }
+    if (view != NULL)
+    {
+        nautilus_files_view_set_shared_group_by (view, self->mode == NAUTILUS_COLUMNS_MODE_COLUMNS);
     }
     if (view != NULL)
     {
@@ -2100,6 +2602,8 @@ nautilus_columns_init (NautilusColumns *self)
     self->column_width = g_settings_get_int (nautilus_flier_settings (), "columns-width");
     g_signal_connect_object (nautilus_flier_settings (), "changed::columns-width",
                              G_CALLBACK (on_columns_width_changed), self, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nautilus_flier_settings (), "changed::columns-group-by",
+                             G_CALLBACK (on_columns_group_by_changed), self, G_CONNECT_SWAPPED);
     g_signal_connect_object (nautilus_labels_get (), "density-icons-changed",
                              G_CALLBACK (on_density_changed), self, G_CONNECT_SWAPPED);
 

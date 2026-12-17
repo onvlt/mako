@@ -522,6 +522,18 @@ nautilus-inspector.density-comfortable textview.inspector-comment { font-size: 1
 nautilus-columns .miller-column-box { background-color: var(--view-bg-color); }
 nautilus-columns .miller-column-title { padding: 8px 12px 4px 12px; opacity: 0.8; }
 nautilus-columns .miller-column { background: none; }
+/* Dragging over the side columns: the folder a drop goes into, or the
+ * whole column when it goes into the column's own folder. */
+/* (The class repeated: this must win over stripes and the selection.) */
+window nautilus-columns .miller-column > row.drop-target.drop-target.drop-target.drop-target.drop-target {
+  background-color: alpha(var(--accent-bg-color), 0.3);
+  box-shadow: inset 0 0 0 2px var(--accent-bg-color);
+}
+nautilus-columns .miller-column.drop-into { background-color: alpha(var(--accent-bg-color), 0.08); }
+/* Group headings in the side columns, like the middle column's. */
+nautilus-columns .miller-column > header { padding: 0; }
+nautilus-columns .miller-group-header { padding: 14px 12px 4px 12px; font-weight: bold; }
+nautilus-columns .miller-column > header:first-child .miller-group-header { padding-top: 4px; }
 nautilus-columns .miller-parent { border-right: 1px solid var(--border-color); }
 nautilus-columns .miller-child { background-color: var(--view-bg-color); }
 nautilus-columns { background-color: var(--view-bg-color); }
