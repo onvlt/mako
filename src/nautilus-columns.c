@@ -1363,15 +1363,22 @@ static void
 step_view (NautilusColumns *self,
            int              direction)
 {
-    int step = direction > 0 ? 1 : -1;
-    guint mode = CLAMP ((int) self->mode + step,
-                        NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_COMPACT);
+    /* In the order of their keys, Alt+1 to Alt+6; the graph only when it's on. */
+    static const guint order[] = { NAUTILUS_COLUMNS_MODE_LIST, NAUTILUS_COLUMNS_MODE_TREE,
+                                   NAUTILUS_COLUMNS_MODE_COLUMNS, NAUTILUS_COLUMNS_MODE_GRID,
+                                   NAUTILUS_COLUMNS_MODE_COMPACT, NAUTILUS_COLUMNS_MODE_GRAPH };
+    int last = nautilus_graph_enabled () ? G_N_ELEMENTS (order) - 1 : G_N_ELEMENTS (order) - 2;
+    int index = 0;
+    guint mode;
 
-    if (mode == NAUTILUS_COLUMNS_MODE_GRAPH && !nautilus_graph_enabled ())
+    for (guint i = 0; i < G_N_ELEMENTS (order); i++)
     {
-        /* Over the graph, when it's off. */
-        mode += step;
+        if (order[i] == self->mode)
+        {
+            index = i;
+        }
     }
+    mode = order[CLAMP (index + (direction > 0 ? 1 : -1), 0, last)];
 
     if (files_view (self) != NULL && mode != self->mode)
     {
