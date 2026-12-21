@@ -5,6 +5,8 @@
   nautilus,
   json-glib,
   libcloudproviders,
+  libsoup_3,
+  libxml2,
   gst_all_1,
   src,
   version,
@@ -24,6 +26,8 @@ nautilus.overrideAttrs (old: {
   buildInputs = (old.buildInputs or [ ]) ++ [
     json-glib # tags.json and the File Flier import
     libcloudproviders
+    libsoup_3
+    libxml2
     # Quick Look plays videos through GStreamer.
     gst_all_1.gst-plugins-base
     gst_all_1.gst-plugins-good
